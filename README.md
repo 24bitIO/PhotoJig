@@ -32,12 +32,17 @@ native dialogs, project file access or export.
    hold Command (Ctrl on Windows) as well to move without snapping.
    exact measurements are available under **Slot measurements**. Choose **Swap
    photos** and then another slot to exchange their photos and crop settings.
+   The photo selector marks images already used in the active layout. Use
+   **Previous unused** and **Next unused** to cycle through unused photos in
+   project order; the search wraps around the list.
    The **Original** aspect ratio uses the selected photo's dimensions before
    any rotation or cropping; it is unavailable for empty slots.
    **Split right** and **Split below** divide the selected slot in half and
    select a new empty slot. The original keeps its photo and crop; splitting a
    locked slot updates its locked ratio. Empty slots are marked in the preview
    and use the border color in exports.
+   **Delete slot** removes the selected slot without moving its neighbors;
+   the gap uses the border color and its photo remains in the project.
    The arrow keys select slots; Enter completes a swap and Escape cancels it.
    Click the selected slot or workspace background, or press Escape, to
    deselect. Scroll with two fingers to move the workspace in either direction.

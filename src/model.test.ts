@@ -1,10 +1,22 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { generateGrid, generateMixed, imageGeometry, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
+import { findUnusedAsset, generateGrid, generateMixed, imageGeometry, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
 
 const assets: Asset[] = [1, 2, 3, 4, 5].map((n) => ({
   id: String(n), name: String(n), path: `${n}.png`, width: n === 1 ? 300 : 100, height: 100,
 }))
+
+test('unused photo navigation skips used photos and wraps in either direction', () => {
+  const used = new Set(['1', '3', '5'])
+  assert.equal(findUnusedAsset(assets, used, '3', 1)?.id, '4')
+  assert.equal(findUnusedAsset(assets, used, '3', -1)?.id, '2')
+  assert.equal(findUnusedAsset(assets, used, '5', 1)?.id, '2')
+  assert.equal(findUnusedAsset(assets, used, '1', -1)?.id, '4')
+  assert.equal(findUnusedAsset(assets, used, null, 1)?.id, '2')
+  assert.equal(findUnusedAsset(assets, used, null, -1)?.id, '4')
+  assert.equal(findUnusedAsset(assets, new Set(assets.map((asset) => asset.id)), '1', 1), undefined)
+  assert.equal(findUnusedAsset([], new Set(), null, -1), undefined)
+})
 
 test('generated arrangements use each photo once and fill the canvas', () => {
   for (const generate of [generateGrid, generateMixed]) {

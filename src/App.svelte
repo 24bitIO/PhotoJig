@@ -3,8 +3,8 @@
   import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
-  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Plus, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
-  import { generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, ChevronLeft, ChevronRight, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Plus, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
 
   interface Progress { label: string; completed: number; total: number }
   interface ImportProgress { completed: number; total: number; name: string }
@@ -58,6 +58,9 @@
   $: layout = project.layouts.find((item) => item.id === selectedLayout) ?? project.layouts[0]!
   $: slot = layout.slots.find((item) => item.id === selectedSlot)
   $: asset = slot ? project.assets.find((item) => item.id === slot.assetId) : undefined
+  $: usedAssetIds = new Set(layout.slots.flatMap((item) => item.assetId ? [item.assetId] : []))
+  $: previousUnused = slot && findUnusedAsset(project.assets, usedAssetIds, slot.assetId, -1)
+  $: nextUnused = slot && findUnusedAsset(project.assets, usedAssetIds, slot.assetId, 1)
   $: dirty = isDirty(project, layout, slot, savedJson)
   $: fitWidth = Math.max(1, Math.min(viewportWidth - 70, (viewportHeight - 70) * layout.widthCm / layout.heightCm))
   $: fitHeight = fitWidth * layout.heightCm / layout.widthCm
@@ -280,6 +283,22 @@
     swapFrom = null
     project = project
     message = `Created an empty slot ${direction}. Select a photo to fill it.`
+  }
+  function usePhoto(item: Asset) {
+    if (!slot) return
+    slot.assetId = item.id
+    ratio = 'free'
+    project = project
+  }
+  async function deleteSelectedSlot() {
+    if (!slot) return
+    const id = slot.id
+    if (!await ask('Delete this slot? Its photo will remain in the project.', { title: 'Delete slot', kind: 'warning' })) return
+    deselect()
+    layout.slots = layout.slots.filter((item) => item.id !== id)
+    project = project
+    message = 'Slot deleted. Its photo remains in the project.'
+    canvasWrap.focus()
   }
   function moveSlot(direction: number) {
     if (!slot) return
@@ -753,7 +772,11 @@
     <section>
       <div class="section-title"><h2>Selected slot</h2><span class="muted">{slot ? 'Editing' : 'None'}</span></div>
       {#if slot}
-        <label>Photo<select bind:value={slot.assetId} on:change={() => { ratio = 'free' }}><option value={null}>Empty slot</option>{#each project.assets as item}<option value={item.id}>{item.name}</option>{/each}</select></label>
+        <label>Photo<select bind:value={slot.assetId} on:change={() => { ratio = 'free'; project = project }}><option value={null}>Empty slot</option>{#each project.assets as item}<option value={item.id} class:used={usedAssetIds.has(item.id)}>{item.name}{usedAssetIds.has(item.id) ? ' (used in layout)' : ''}</option>{/each}</select></label>
+        <div class="button-row photo-navigation">
+          <button disabled={!previousUnused} on:click={() => previousUnused && usePhoto(previousUnused)}><ChevronLeft size={14} aria-hidden="true" />Previous unused</button>
+          <button disabled={!nextUnused} on:click={() => nextUnused && usePhoto(nextUnused)}>Next unused<ChevronRight size={14} aria-hidden="true" /></button>
+        </div>
         <label>Resize mode<select bind:value={resizeMode}><option value="neighbors">Adjust neighbors</option><option value="free">Free resize</option></select></label>
         <details>
           <summary>Slot measurements</summary>
@@ -773,6 +796,7 @@
         <div class="button-row"><button on:click={() => splitSelected('right')}><SplitSquareHorizontal size={14} aria-hidden="true" />Split right</button><button on:click={() => splitSelected('below')}><SplitSquareVertical size={14} aria-hidden="true" />Split below</button></div>
         <button class="full" on:click={() => { swapFrom = swapFrom ? null : slot!.id; message = swapFrom ? 'Select another slot to swap photos. Press Escape to cancel.' : 'Swap cancelled.'; canvasWrap.focus() }}><ArrowLeftRight size={14} aria-hidden="true" />{swapFrom ? 'Cancel swap' : 'Swap photos'}</button>
         <div class="button-row"><button on:click={() => moveSlot(-1)}><ArrowDown size={14} aria-hidden="true" />Send backward</button><button on:click={() => moveSlot(1)}><ArrowUp size={14} aria-hidden="true" />Bring forward</button></div>
+        <button class="full" on:click={() => run(deleteSelectedSlot)}><Trash2 size={14} aria-hidden="true" />Delete slot</button>
         {#if asset}
           <label>Zoom <span>{slot.zoom.toFixed(2)}×</span><input type="range" min="1" max="5" step="0.01" bind:value={slot.zoom} /></label>
           <label>Rotation <span>{slot.rotation}°</span><input type="range" min="-180" max="180" step="1" bind:value={slot.rotation} /></label>

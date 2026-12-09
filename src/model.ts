@@ -57,6 +57,17 @@ export function newProject(): Project {
   return { version: 1, assets: [], layouts: [newLayout()] }
 }
 
+export function findUnusedAsset(assets: Asset[], used: ReadonlySet<string>, currentId: string | null, direction: -1 | 1): Asset | undefined {
+  const current = assets.findIndex((asset) => asset.id === currentId)
+  const start = current < 0 && direction === -1 ? 0 : current
+  for (let offset = 1; offset <= assets.length; offset++) {
+    const index = (start + direction * offset + assets.length) % assets.length
+    const asset = assets[index]!
+    if (!used.has(asset.id)) return asset
+  }
+  return undefined
+}
+
 function slot(asset: Asset, x: number, y: number, w: number, h: number): Slot {
   return { id: crypto.randomUUID(), assetId: asset.id, x, y, w, h,
     rotation: 0, zoom: 1, panX: 0, panY: 0, locked: false }
