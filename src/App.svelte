@@ -49,7 +49,7 @@
   let drag: DragState | null = null
   let pendingMove: { x: number; y: number; disableSnap: boolean } | null = null
   let snapGuides: { axis: 'x' | 'y'; position: number }[] = []
-  let draggedAsset: string | null = null
+  let photoDrag: { id: string; pointerId: number; x: number; y: number; source: HTMLDivElement; active: boolean } | null = null
   let dropTarget: string | null = null
   let blockedSlots = new Set<string>()
   let blockedSlotsVersion = 0
@@ -308,7 +308,10 @@
     if (!projectPath && !await saveCurrent()) return
     const sources = await open({ title: 'Import photos', multiple: true,
       filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff'] }] })
-    if (!sources?.length || !projectPath) return
+    if (sources?.length) await importSources(sources)
+  }
+  async function importSources(sources: string[]) {
+    if (!sources.length || (!projectPath && !await saveCurrent()) || !projectPath) return
     progress = { label: 'Importing photos', completed: 0, total: sources.length }
     await tick()
     const onProgress = new Channel<ImportProgress>()
@@ -417,33 +420,45 @@
     const characters = Array.from(name)
     return characters.length > 20 ? [characters.slice(0, -12).join(''), characters.slice(-12).join('')] : [name, '']
   }
-  function photoDragStart(event: DragEvent, id: string) {
-    if (busy || !event.dataTransfer) { event.preventDefault(); return }
-    draggedAsset = id
-    event.dataTransfer.effectAllowed = 'copy'
-    event.dataTransfer.setData('text/plain', id)
+  function photoDragStart(event: PointerEvent, id: string) {
+    if (busy || !event.isPrimary || event.button !== 0 || event.pointerType === 'touch'
+      || (event.target instanceof Element && event.target.closest('input'))) return
+    photoDrag = { id, pointerId: event.pointerId, x: event.clientX, y: event.clientY, source: event.currentTarget as HTMLDivElement, active: false }
   }
-  function photoDragEnd() {
-    draggedAsset = null
+  function photoDragCancel() {
+    if (photoDrag?.source.hasPointerCapture(photoDrag.pointerId)) photoDrag.source.releasePointerCapture(photoDrag.pointerId)
+    photoDrag = null
     dropTarget = null
   }
-  function photoDragOver(event: DragEvent) {
-    if (busy || !draggedAsset || !event.dataTransfer) return
-    const target = slotAt(event.clientX, event.clientY)
-    dropTarget = target?.id ?? null
-    if (target) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }
+  function photoTarget(x: number, y: number) {
+    return document.elementFromPoint(x, y) === canvas ? slotAt(x, y) : undefined
   }
-  function photoDrop(event: DragEvent) {
-    if (busy || !draggedAsset) return
+  function photoDragMove(event: PointerEvent) {
+    if (!photoDrag || photoDrag.pointerId !== event.pointerId) return
+    if (busy || !(event.buttons & 1)) { photoDragCancel(); return }
+    if (!photoDrag.active) {
+      if (Math.hypot(event.clientX - photoDrag.x, event.clientY - photoDrag.y) < 5) return
+      if (!photoDrag.source.isConnected) { photoDragCancel(); return }
+      photoDrag.source.setPointerCapture(event.pointerId)
+      photoDrag.active = true
+    }
     event.preventDefault()
-    const target = slotAt(event.clientX, event.clientY)
-    const photo = project.assets.find((item) => item.id === draggedAsset)
+    dropTarget = photoTarget(event.clientX, event.clientY)?.id ?? null
+  }
+  function photoDragEnd(event: PointerEvent) {
+    if (!photoDrag || photoDrag.pointerId !== event.pointerId) return
+    const target = !busy && photoDrag.active ? photoTarget(event.clientX, event.clientY) : undefined
+    const photo = project.assets.find((item) => item.id === photoDrag?.id)
     if (target && photo) {
       Object.assign(target, { assetId: photo.id, rotation: 0, zoom: 1, panX: 0, panY: 0 })
       project = project
       message = `Added ${photo.name} to the slot.`
     }
-    photoDragEnd()
+    photoDragCancel()
+  }
+  function preventWebviewDrop(event: DragEvent) {
+    event.preventDefault()
+    if (!isTauri() && event.dataTransfer?.files.length) message = 'File import requires the desktop app.'
   }
   function clearSizeWarning() {
     if (blockedSlotsTimer !== undefined) clearTimeout(blockedSlotsTimer)
@@ -1028,6 +1043,15 @@
       return cleanup
     }
     let unlisten: (() => void) | undefined
+    let unlistenDrop: (() => void) | undefined
+    let disposed = false
+    getCurrentWindow().onDragDropEvent(({ payload }) => {
+      if (payload.type !== 'drop') return
+      if (busy) { message = 'Wait for the current operation to finish before importing photos.'; return }
+      if (!payload.paths.length) { message = 'No files were available to import.'; return }
+      void run(() => importSources(payload.paths))
+    }).then((fn) => { if (disposed) fn(); else unlistenDrop = fn })
+      .catch((error: unknown) => { if (!disposed) message = `Cannot enable file drops: ${String(error)}` })
     getCurrentWindow().onCloseRequested(async (event) => {
       if (busy) {
         event.preventDefault()
@@ -1038,13 +1062,13 @@
           if (await discardChanges()) await getCurrentWindow().destroy()
         } catch (error) { message = `Cannot close window: ${String(error)}` }
       }
-    }).then((fn) => { unlisten = fn }).catch((error: unknown) => { message = `Cannot register close confirmation: ${String(error)}` })
-    return () => { cleanup(); unlisten?.() }
+    }).then((fn) => { if (disposed) fn(); else unlisten = fn }).catch((error: unknown) => { if (!disposed) message = `Cannot register close confirmation: ${String(error)}` })
+    return () => { disposed = true; photoDragCancel(); cleanup(); unlistenDrop?.(); unlisten?.() }
   })
 </script>
 
 <svelte:head><title>PhotoJig</title></svelte:head>
-<svelte:window on:keydown={workspaceKey} on:keyup={(event) => { if (event.code === 'Space') spaceDown = false }} on:blur={() => { spaceDown = false }} on:pointerdown={workspacePointerDown} />
+<svelte:window on:keydown={workspaceKey} on:keyup={(event) => { if (event.code === 'Space') spaceDown = false }} on:blur={() => { spaceDown = false; photoDragCancel() }} on:pointerdown={workspacePointerDown} on:pointermove={photoDragMove} on:pointerup={photoDragEnd} on:pointercancel={(event) => { if (photoDrag?.pointerId === event.pointerId) photoDragCancel() }} on:dragover|preventDefault on:drop={preventWebviewDrop} />
 
 <div class="app">
   <aside class="panel">
@@ -1124,7 +1148,7 @@
         <div class="asset-list" role="list" aria-label="Project photos">
           {#each visibleAssets as item (item.id)}
             {@const nameParts = fileNameParts(item.name)}
-            <div class="asset-item" role="listitem" draggable="true" on:dragstart={(event) => photoDragStart(event, item.id)} on:dragend={photoDragEnd}>
+            <div class="asset-item" role="listitem" on:pointerdown={(event) => photoDragStart(event, item.id)} on:lostpointercapture={(event) => { if (photoDrag?.pointerId === event.pointerId) photoDragCancel() }}>
               <label title={item.name}>
                 <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedAssets.includes(item.id)} on:change={(event) => toggleAsset(item.id, event.currentTarget.checked)} />
                 <span class="asset-thumbnail">
@@ -1214,7 +1238,6 @@
         <div class="canvas-frame">
         <canvas bind:this={canvas} class:blank={layout.slots.length === 0} aria-label="Collage"
           style:width={`${fitWidth * workspaceZoom}px`} style:height={`${fitHeight * workspaceZoom}px`}
-          on:dragover={photoDragOver} on:dragleave={() => dropTarget = null} on:drop={photoDrop}
           on:pointerdown={pointerDown} on:pointermove={pointerMove} on:pointerup={(event) => { if (drag?.pointerId === event.pointerId) { pendingMove = { x: event.clientX, y: event.clientY, disableSnap: event.metaKey || event.ctrlKey }; finishDrag() } }} on:pointercancel={(event) => { if (drag?.pointerId === event.pointerId) finishDrag(true) }}></canvas>
         <canvas bind:this={overlay} class="canvas-overlay" aria-hidden="true"></canvas>
         {#if blockedSlots.size}

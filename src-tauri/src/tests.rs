@@ -86,6 +86,37 @@ fn failed_import_keeps_previous_project_and_removes_new_files() {
 }
 
 #[test]
+fn import_rejects_unsupported_files_and_directories_without_partial_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    let unsupported = dir.path().join("notes.txt");
+    let folder = dir.path().join("folder");
+    photo(&image, [255, 0, 0]);
+    fs::write(&unsupported, b"not an image").unwrap();
+    fs::create_dir(&folder).unwrap();
+    let path = dir.path().join("project.photojig");
+    project::write(&path, &project()).unwrap();
+    let previous = fs::read(&path).unwrap();
+    for rejected in [&unsupported, &folder] {
+        let error = project::import(
+            &path,
+            project(),
+            vec![
+                image.to_string_lossy().into(),
+                rejected.to_string_lossy().into(),
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            error.contains(rejected.file_name().unwrap().to_str().unwrap()),
+            "{error}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), previous);
+        assert_eq!(fs::read_dir(dir.path().join("Media")).unwrap().count(), 0);
+    }
+}
+
+#[test]
 fn import_reports_each_photo_and_progress_failure_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.png");

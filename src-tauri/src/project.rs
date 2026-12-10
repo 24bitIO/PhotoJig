@@ -237,6 +237,11 @@ pub fn import_with_progress(
                 .ok_or("Image has no filename")?
                 .to_string_lossy()
                 .to_string();
+            let metadata =
+                fs::metadata(source).map_err(|e| format!("Cannot inspect {name}: {e}"))?;
+            if !metadata.is_file() {
+                return Err(format!("{name} is not a regular image file"));
+            }
             let hash = hash_file(source)?;
             if let Some(asset) = project.assets.iter().find(|a| a.id == hash) {
                 let filename = Path::new(&asset.path)
@@ -249,18 +254,18 @@ pub fn import_with_progress(
                 progress(index + 1, total, &name)?;
                 continue;
             }
-            let image = decode(source)?;
+            let image = decode(source).map_err(|error| format!("{name}: {error}"))?;
             let format = ImageReader::open(source)
                 .and_then(|r| r.with_guessed_format())
                 .map_err(|e| format!("Cannot inspect image: {e}"))?
                 .format()
-                .ok_or("Unknown image format")?;
+                .ok_or_else(|| format!("{name}: unknown image format"))?;
             let extension = match format {
                 ImageFormat::Jpeg => "jpg",
                 ImageFormat::Png => "png",
                 ImageFormat::WebP => "webp",
                 ImageFormat::Tiff => "tiff",
-                _ => return Err("Unsupported image format".into()),
+                _ => return Err(format!("{name}: unsupported image format")),
             };
             let filename = format!("{hash}.{extension}");
             let destination = root.join(&filename);

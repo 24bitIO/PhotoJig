@@ -23,8 +23,10 @@ native dialogs, project file access or export.
 The sidebar groups are collapsible; opening one closes the others. Selecting a
 slot opens its properties, and opening another group deselects the slot.
 
-1. Open **Photos** and import photos. If the project has not been saved, choose a project location
-   first. PNG, JPEG, WebP and TIFF images are supported.
+1. Open **Photos** and import photos, or drop image files onto the app window.
+   If the project has not been saved, choose a project location first. PNG,
+   JPEG, WebP and TIFF images are supported; a drop containing an unsupported
+   file is rejected without importing any of its files.
 2. Select photos, choose a puzzle size and grid or mixed tiles, and generate
    the layout. Piece counts identify the puzzle product, not the photo count.
    The photo grid marks photos used in the active layout. Use **Show** to
