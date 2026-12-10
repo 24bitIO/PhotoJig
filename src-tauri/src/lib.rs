@@ -48,12 +48,14 @@ async fn import_images(
     project: Project,
     sources: Vec<String>,
     on_progress: Channel<ImportProgress>,
+    target: Option<project::ImportTarget>,
 ) -> Result<Project, String> {
     tauri::async_runtime::spawn_blocking(move || {
         project::import_with_progress(
             &PathBuf::from(path),
             project,
             sources,
+            target,
             |completed, total, name| {
                 on_progress
                     .send(ImportProgress {
@@ -67,6 +69,12 @@ async fn import_images(
     })
     .await
     .map_err(|e| format!("Import task failed: {e}"))?
+}
+
+#[tauri::command]
+fn drag_positions_are_logical() -> bool {
+    // Wry reports macOS drag positions in points, but Windows positions in physical pixels.
+    cfg!(target_os = "macos")
 }
 
 #[tauri::command]
@@ -97,14 +105,20 @@ async fn export_layout(
     layout_id: String,
     output: String,
     dpi: u16,
+    on_progress: Channel<render::ExportProgress>,
 ) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || {
-        render::export(
+        render::export_with_progress(
             &PathBuf::from(path),
             &project,
             &layout_id,
             &PathBuf::from(output),
             dpi,
+            |update| {
+                on_progress
+                    .send(update)
+                    .map_err(|error| format!("Cannot report export progress: {error}"))
+            },
         )
     })
     .await
@@ -120,6 +134,7 @@ pub fn run() {
             save_project,
             save_project_as,
             import_images,
+            drag_positions_are_logical,
             image_preview,
             export_layout
         ])

@@ -10,6 +10,13 @@ const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
 const PREVIEW_SIZE: u32 = 512;
 const PREVIEW_DIR: &str = ".photojig-previews";
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportTarget {
+    pub layout_id: String,
+    pub slot_id: String,
+}
+
 fn project_dir(path: &Path) -> Result<&Path, String> {
     if !path.is_absolute() {
         return Err("Project path must be absolute".into());
@@ -216,20 +223,33 @@ fn rollback(created: &[PathBuf], error: String) -> String {
 
 #[cfg(test)]
 pub fn import(path: &Path, project: Project, sources: Vec<String>) -> Result<Project, String> {
-    import_with_progress(path, project, sources, |_, _, _| Ok(()))
+    import_with_progress(path, project, sources, None, |_, _, _| Ok(()))
 }
 
 pub fn import_with_progress(
     path: &Path,
     mut project: Project,
     sources: Vec<String>,
+    target: Option<ImportTarget>,
     mut progress: impl FnMut(usize, usize, &str) -> Result<(), String>,
 ) -> Result<Project, String> {
     project.validate()?;
+    if let Some(target) = &target {
+        if sources.len() != 1 {
+            return Err("Drop one image at a time onto a slot".into());
+        }
+        if !project.layouts.iter().any(|layout| {
+            layout.id == target.layout_id
+                && layout.slots.iter().any(|slot| slot.id == target.slot_id)
+        }) {
+            return Err("The target slot no longer exists".into());
+        }
+    }
     let root = media_dir(path)?;
     let mut created = Vec::new();
     let result = (|| {
         let total = sources.len();
+        let mut target_asset = None;
         for (index, source) in sources.into_iter().enumerate() {
             let source = Path::new(&source);
             let name = source
@@ -243,6 +263,9 @@ pub fn import_with_progress(
                 return Err(format!("{name} is not a regular image file"));
             }
             let hash = hash_file(source)?;
+            if target.is_some() {
+                target_asset = Some(hash.clone());
+            }
             if let Some(asset) = project.assets.iter().find(|a| a.id == hash) {
                 let filename = Path::new(&asset.path)
                     .file_name()
@@ -280,6 +303,24 @@ pub fn import_with_progress(
                 height: image.height(),
             });
             progress(index + 1, total, &name)?;
+        }
+        if let Some(target) = &target {
+            let slot = project
+                .layouts
+                .iter_mut()
+                .find(|layout| layout.id == target.layout_id)
+                .and_then(|layout| {
+                    layout
+                        .slots
+                        .iter_mut()
+                        .find(|slot| slot.id == target.slot_id)
+                })
+                .ok_or("The target slot no longer exists")?;
+            slot.asset_id = Some(target_asset.ok_or("No image was imported")?);
+            slot.rotation = 0.0;
+            slot.zoom = 1.0;
+            slot.pan_x = 0.0;
+            slot.pan_y = 0.0;
         }
         write(path, &project)?;
         Ok(project)

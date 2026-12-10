@@ -6,6 +6,14 @@ use std::io::Write;
 use std::path::Path;
 
 const MAX_PIXELS: u64 = 150_000_000;
+const SLOT_PROGRESS_UNITS: usize = 1000;
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum ExportProgress {
+    Rendering { completed: usize, total: usize },
+    Encoding,
+}
 
 pub fn dimensions(layout: &Layout, dpi: u16) -> Result<(u32, u32), String> {
     if dpi == 0 || dpi > 1200 {
@@ -24,12 +32,24 @@ pub fn dimensions(layout: &Layout, dpi: u16) -> Result<(u32, u32), String> {
     Ok((width, height))
 }
 
+#[cfg(test)]
 pub fn export(
     project_path: &Path,
     project: &Project,
     layout_id: &str,
     output: &Path,
     dpi: u16,
+) -> Result<(), String> {
+    export_with_progress(project_path, project, layout_id, output, dpi, |_| Ok(()))
+}
+
+pub fn export_with_progress(
+    project_path: &Path,
+    project: &Project,
+    layout_id: &str,
+    output: &Path,
+    dpi: u16,
+    mut progress: impl FnMut(ExportProgress) -> Result<(), String>,
 ) -> Result<(), String> {
     project.validate()?;
     let layout = project
@@ -80,7 +100,14 @@ pub fn export(
     }
 
     let border = layout.border_mm / 25.4 * f64::from(dpi);
-    for slot in &layout.slots {
+    let total = layout.slots.len() * SLOT_PROGRESS_UNITS;
+    if total > 0 {
+        progress(ExportProgress::Rendering {
+            completed: 0,
+            total,
+        })?;
+    }
+    for (index, slot) in layout.slots.iter().enumerate() {
         let x0 = (slot.x * f64::from(width)).round().max(0.0) as u32;
         let y0 = (slot.y * f64::from(height)).round().max(0.0) as u32;
         let x1 = ((slot.x + slot.w) * f64::from(width))
@@ -96,6 +123,10 @@ pub fn export(
             }
         }
         let Some(asset_id) = &slot.asset_id else {
+            progress(ExportProgress::Rendering {
+                completed: (index + 1) * SLOT_PROGRESS_UNITS,
+                total,
+            })?;
             continue;
         };
         let asset = project
@@ -119,6 +150,10 @@ pub fn export(
             .floor()
             .max(0.0) as u32;
         if right <= left || bottom <= top {
+            progress(ExportProgress::Rendering {
+                completed: (index + 1) * SLOT_PROGRESS_UNITS,
+                total,
+            })?;
             continue;
         }
         let w = f64::from(right - left);
@@ -163,8 +198,18 @@ pub fn export(
                     pixels[i + c] = value.round().clamp(0.0, 255.0) as u8;
                 }
             }
+            if (y - top + 1) % 64 == 0 && y + 1 < bottom {
+                let completed = index * SLOT_PROGRESS_UNITS
+                    + (y - top + 1) as usize * SLOT_PROGRESS_UNITS / (bottom - top) as usize;
+                progress(ExportProgress::Rendering { completed, total })?;
+            }
         }
+        progress(ExportProgress::Rendering {
+            completed: (index + 1) * SLOT_PROGRESS_UNITS,
+            total,
+        })?;
     }
+    progress(ExportProgress::Encoding)?;
     let mut temp = tempfile::NamedTempFile::new_in(&parent)
         .map_err(|e| format!("Cannot stage export: {e}"))?;
     if extension == "png" {

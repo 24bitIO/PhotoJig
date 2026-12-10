@@ -10,8 +10,10 @@
   const canvasResolution = 2400
   const overlayScale = canvasResolution / 1200
 
-  interface Progress { label: string; completed: number; total: number }
+  type Progress = { label: string; completed: number; total: number; detail?: string } | { label: string; completed?: never; total?: never }
   interface ImportProgress { completed: number; total: number; name: string }
+  type ExportProgress = { phase: 'rendering'; completed: number; total: number } | { phase: 'encoding' }
+  interface ImportTarget { layoutId: string; slotId: string }
 
   let project: Project = newProject()
   let projectPath: string | null = null
@@ -310,7 +312,7 @@
       filters: [{ name: 'Images', extensions: ['jpg', 'jpeg', 'png', 'webp', 'tif', 'tiff'] }] })
     if (sources?.length) await importSources(sources)
   }
-  async function importSources(sources: string[]) {
+  async function importSources(sources: string[], target?: ImportTarget) {
     if (!sources.length || (!projectPath && !await saveCurrent()) || !projectPath) return
     progress = { label: 'Importing photos', completed: 0, total: sources.length }
     await tick()
@@ -320,11 +322,11 @@
       if (importing) progress = { label: `Importing: ${name}`, completed, total }
     }
     try {
-      project = await invoke<Project>('import_images', { path: projectPath, project, sources, onProgress })
+      project = await invoke<Project>('import_images', { path: projectPath, project, sources, onProgress, target })
     } finally { importing = false }
     savedJson = JSON.stringify(project)
     selectedAssets = project.assets.map((item) => item.id)
-    message = `Imported ${sources.length} photo${sources.length === 1 ? '' : 's'}.`
+    message = target ? 'Imported photo into the slot.' : `Imported ${sources.length} photo${sources.length === 1 ? '' : 's'}.`
     void loadPreviews(projectPath, project.assets, true)
   }
 
@@ -334,8 +336,19 @@
     const output = await save({ title: `Export ${extension.toUpperCase()}`, defaultPath: `${layout.name}.${extension}`,
       filters: [{ name: extension === 'png' ? 'PNG image' : 'JPEG image', extensions: [extension] }] })
     if (!output) return
-    message = 'Rendering export…'
-    await invoke('export_layout', { path: projectPath, project, layoutId: layout.id, output, dpi })
+    progress = { label: 'Preparing export…' }
+    await tick()
+    const onProgress = new Channel<ExportProgress>()
+    let exporting = true
+    onProgress.onmessage = (update) => {
+      if (!exporting) return
+      progress = update.phase === 'rendering'
+        ? { label: 'Rendering export', completed: update.completed, total: update.total, detail: `${Math.floor(update.completed / 1000)} / ${update.total / 1000} slots` }
+        : { label: 'Encoding and saving export…' }
+    }
+    try {
+      await invoke('export_layout', { path: projectPath, project, layoutId: layout.id, output, dpi, onProgress })
+    } finally { exporting = false }
     message = `Exported ${output}`
   }
 
@@ -1045,11 +1058,34 @@
     let unlisten: (() => void) | undefined
     let unlistenDrop: (() => void) | undefined
     let disposed = false
+    let logicalDropPositions: boolean | undefined
+    let fileCount = 0
+    void invoke<boolean>('drag_positions_are_logical').then((value) => { logicalDropPositions = value })
+      .catch((error: unknown) => { if (!disposed) message = `Cannot determine file drop coordinates: ${String(error)}` })
     getCurrentWindow().onDragDropEvent(({ payload }) => {
-      if (payload.type !== 'drop') return
+      if (payload.type === 'leave') { fileCount = 0; dropTarget = null; return }
+      if (payload.type === 'enter') fileCount = payload.paths.length
+      if (logicalDropPositions === undefined) {
+        dropTarget = null
+        if (payload.type === 'drop') message = 'Cannot locate the file drop. Try again after the app finishes starting.'
+        return
+      }
+      const scale = logicalDropPositions ? 1 : window.devicePixelRatio
+      const target = photoTarget(payload.position.x / scale, payload.position.y / scale)
+      if (payload.type !== 'drop') {
+        dropTarget = !busy && fileCount === 1 ? target?.id ?? null : null
+        return
+      }
+      fileCount = 0
+      dropTarget = null
       if (busy) { message = 'Wait for the current operation to finish before importing photos.'; return }
       if (!payload.paths.length) { message = 'No files were available to import.'; return }
-      void run(() => importSources(payload.paths))
+      if (target && payload.paths.length !== 1) {
+        message = 'Drop one photo on a slot, or drop multiple photos outside the slots.'
+        return
+      }
+      const destination = target ? { layoutId: layout.id, slotId: target.id } : undefined
+      void run(() => importSources(payload.paths, destination))
     }).then((fn) => { if (disposed) fn(); else unlistenDrop = fn })
       .catch((error: unknown) => { if (!disposed) message = `Cannot enable file drops: ${String(error)}` })
     getCurrentWindow().onCloseRequested(async (event) => {
@@ -1077,9 +1113,13 @@
       {#if displayProgress}
         <div class="progress-heading">
           <span title={displayProgress.label}>{displayProgress.label}</span>
-          <span>{displayProgress.completed} / {displayProgress.total}</span>
+          {#if displayProgress.completed !== undefined}<span>{displayProgress.detail ?? `${displayProgress.completed} / ${displayProgress.total}`}</span>{/if}
         </div>
-        <progress value={displayProgress.completed} max={displayProgress.total} aria-label={displayProgress.label}></progress>
+        {#if displayProgress.completed !== undefined}
+          <progress value={displayProgress.completed} max={displayProgress.total} aria-label={displayProgress.label}></progress>
+        {:else}
+          <progress aria-label={displayProgress.label}></progress>
+        {/if}
       {:else}
         <div class="status" title={message}>{message}</div>
       {/if}

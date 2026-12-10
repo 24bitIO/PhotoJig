@@ -117,6 +117,116 @@ fn import_rejects_unsupported_files_and_directories_without_partial_changes() {
 }
 
 #[test]
+fn import_into_slot_persists_replacement_and_reuses_existing_media() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    photo(&image, [20, 40, 60]);
+    let path = dir.path().join("project.photojig");
+    let mut initial = project();
+    initial.layouts[0].slots.push(Slot {
+        id: "slot".into(),
+        asset_id: None,
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+        rotation: 30.0,
+        zoom: 2.0,
+        pan_x: 0.3,
+        pan_y: -0.2,
+        locked: true,
+    });
+    project::write(&path, &initial).unwrap();
+    let source = image.to_string_lossy().to_string();
+    let target = || {
+        Some(project::ImportTarget {
+            layout_id: "layout".into(),
+            slot_id: "slot".into(),
+        })
+    };
+    let imported =
+        project::import_with_progress(&path, initial, vec![source.clone()], target(), |_, _, _| {
+            Ok(())
+        })
+        .unwrap();
+    let slot = &imported.layouts[0].slots[0];
+    assert_eq!(
+        slot.asset_id.as_deref(),
+        Some(imported.assets[0].id.as_str())
+    );
+    assert_eq!(
+        (
+            slot.rotation,
+            slot.zoom,
+            slot.pan_x,
+            slot.pan_y,
+            slot.locked
+        ),
+        (0.0, 1.0, 0.0, 0.0, true)
+    );
+    assert_eq!(
+        project::read(&path).unwrap().layouts[0].slots[0].asset_id,
+        slot.asset_id
+    );
+    let reused =
+        project::import_with_progress(&path, imported, vec![source], target(), |_, _, _| Ok(()))
+            .unwrap();
+    assert_eq!(reused.assets.len(), 1);
+    assert_eq!(
+        reused.layouts[0].slots[0].asset_id.as_deref(),
+        Some(reused.assets[0].id.as_str())
+    );
+}
+
+#[test]
+fn slot_import_rejects_invalid_targets_and_bad_images_without_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    let bad = dir.path().join("bad.txt");
+    photo(&image, [1, 2, 3]);
+    fs::write(&bad, b"not an image").unwrap();
+    let path = dir.path().join("project.photojig");
+    let mut initial = project();
+    initial.layouts[0].slots.push(Slot {
+        id: "slot".into(),
+        asset_id: None,
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+        rotation: 0.0,
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        locked: false,
+    });
+    project::write(&path, &initial).unwrap();
+    let previous = fs::read(&path).unwrap();
+    let target = |slot: &str| {
+        Some(project::ImportTarget {
+            layout_id: "layout".into(),
+            slot_id: slot.into(),
+        })
+    };
+    let source = image.to_string_lossy().to_string();
+    for (sources, destination) in [
+        (vec![source.clone(), source.clone()], target("slot")),
+        (vec![source], target("missing")),
+        (vec![bad.to_string_lossy().into()], target("slot")),
+    ] {
+        assert!(project::import_with_progress(
+            &path,
+            initial.clone(),
+            sources,
+            destination,
+            |_, _, _| Ok(())
+        )
+        .is_err());
+        assert_eq!(fs::read(&path).unwrap(), previous);
+    }
+}
+
+#[test]
 fn import_reports_each_photo_and_progress_failure_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.png");
@@ -134,6 +244,7 @@ fn import_reports_each_photo_and_progress_failure_rolls_back() {
             first.to_string_lossy().into(),
             second.to_string_lossy().into(),
         ],
+        None,
         |completed, total, name| {
             updates.push((completed, total, name.to_owned()));
             if completed == 2 {
@@ -300,6 +411,108 @@ fn save_as_rejects_conflicting_media_without_overwriting_it() {
     assert!(project::save_as(&old, &new, &imported).is_err());
     assert_eq!(fs::read(conflict).unwrap(), b"unrelated");
     assert!(!new.exists());
+}
+
+#[test]
+fn export_reports_rendering_and_encoding_and_preserves_output_on_progress_error() {
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    photo(&image, [20, 40, 60]);
+    let path = dir.path().join("project.photojig");
+    project::write(&path, &project()).unwrap();
+    let mut project =
+        project::import(&path, project(), vec![image.to_string_lossy().into()]).unwrap();
+    project.layouts[0].slots.push(Slot {
+        id: "image".into(),
+        asset_id: Some(project.assets[0].id.clone()),
+        x: 0.0,
+        y: 0.0,
+        w: 0.5,
+        h: 1.0,
+        rotation: 0.0,
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        locked: false,
+    });
+    project.layouts[0].slots.push(Slot {
+        id: "empty".into(),
+        asset_id: None,
+        x: 0.5,
+        y: 0.0,
+        w: 0.5,
+        h: 1.0,
+        rotation: 0.0,
+        zoom: 1.0,
+        pan_x: 0.0,
+        pan_y: 0.0,
+        locked: false,
+    });
+    let output = dir.path().join("output.png");
+    let mut updates = Vec::new();
+    render::export_with_progress(&path, &project, "layout", &output, 200, |event| {
+        updates.push(event);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        updates.first(),
+        Some(&render::ExportProgress::Rendering {
+            completed: 0,
+            total: 2000
+        })
+    );
+    assert!(updates.iter().any(|event| matches!(event, render::ExportProgress::Rendering { completed, total: 2000 } if *completed > 0 && *completed < 1000)));
+    assert_eq!(
+        updates[updates.len() - 2],
+        render::ExportProgress::Rendering {
+            completed: 2000,
+            total: 2000
+        }
+    );
+    assert_eq!(updates.last(), Some(&render::ExportProgress::Encoding));
+
+    project.layouts[0].border_mm = 100.0;
+    let mut skipped_updates = Vec::new();
+    render::export_with_progress(&path, &project, "layout", &output, 200, |event| {
+        skipped_updates.push(event);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(
+        skipped_updates,
+        vec![
+            render::ExportProgress::Rendering {
+                completed: 0,
+                total: 2000
+            },
+            render::ExportProgress::Rendering {
+                completed: 1000,
+                total: 2000
+            },
+            render::ExportProgress::Rendering {
+                completed: 2000,
+                total: 2000
+            },
+            render::ExportProgress::Encoding,
+        ]
+    );
+    project.layouts[0].slots.clear();
+    let mut empty_updates = Vec::new();
+    render::export_with_progress(&path, &project, "layout", &output, 200, |event| {
+        empty_updates.push(event);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(empty_updates, vec![render::ExportProgress::Encoding]);
+
+    let previous = fs::read(&output).unwrap();
+    let error = render::export_with_progress(&path, &project, "layout", &output, 200, |_| {
+        Err("Progress failed".into())
+    })
+    .unwrap_err();
+    assert_eq!(error, "Progress failed");
+    assert_eq!(fs::read(output).unwrap(), previous);
 }
 
 #[test]

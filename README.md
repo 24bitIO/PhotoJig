@@ -27,6 +27,9 @@ slot opens its properties, and opening another group deselects the slot.
    If the project has not been saved, choose a project location first. PNG,
    JPEG, WebP and TIFF images are supported; a drop containing an unsupported
    file is rejected without importing any of its files.
+   Drop a single image directly onto a slot to import it and replace the slot's
+   photo, resetting its crop. Drop multiple images outside slots to import them;
+   multiple files dropped onto a slot are rejected.
 2. Select photos, choose a puzzle size and grid or mixed tiles, and generate
    the layout. Piece counts identify the puzzle product, not the photo count.
    The photo grid marks photos used in the active layout. Use **Show** to
@@ -94,6 +97,8 @@ slot opens its properties, and opening another group deselects the slot.
 Border thickness is in millimetres and applies between photos and at the outer
 edge. Empty areas use the border color. Export defaults to 300 DPI; JPEG
 quality is fixed at 100. PNG and JPEG contain print-resolution metadata.
+Export progress shows rendered slots; encoding and saving use an indeterminate
+indicator because their remaining time is not known.
 Export is limited to 150 megapixels and requires enough memory for an RGB
 image of the requested size. A 98 × 75 cm export at 300 DPI is 11,575 × 8,858
 pixels and needs roughly 307 MB for the output pixel buffer alone.
