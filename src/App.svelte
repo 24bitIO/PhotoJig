@@ -3,7 +3,7 @@
   import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
-  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, LockOpen, Plus, Redo2, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Lock, LockOpen, Plus, Redo2, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { History } from './history'
   import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
 
@@ -1080,7 +1080,7 @@
       <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'layout'} aria-controls="layout-controls" on:click={() => togglePanel('layout')}>Layout settings<ChevronDown size={16} aria-hidden="true" /></button></h2>
       <div id="layout-controls" hidden={openPanel !== 'layout'}>
       <div class="layout-control-row">
-        <label>Name <input bind:value={layout.name} on:focus={beginHistory} on:blur={endHistory} /></label>
+        <label>Name <input value={layout.name} on:input={(event) => { layout.name = event.currentTarget.value; project = project }} on:focus={beginHistory} on:blur={endHistory} /></label>
         <button aria-label="Duplicate layout" title="Duplicate layout" on:click={copyLayout}><CopyPlus size={14} aria-hidden="true" /></button>
         <button disabled={busy} on:click={() => run(removeLayout)}><Trash2 size={14} aria-hidden="true" />Delete</button>
       </div>
@@ -1170,8 +1170,10 @@
           </div>
         {/if}
         </details>
-        <label>Aspect ratio<select value={ratio} on:change={(event) => { setRatio(event.currentTarget.value); event.currentTarget.value = ratio }}><option value="free">Current</option><option value="original" disabled={!asset}>Original</option><option value="1">1:1</option><option value="1.3333333333">4:3</option><option value="0.75">3:4</option><option value="1.5">3:2</option><option value="0.6666666667">2:3</option><option value="1.7777777778">16:9</option></select></label>
-        <label class="check"><input type="checkbox" bind:checked={slot.locked} /> Lock aspect ratio</label>
+        <div class="layout-control-row aspect-row">
+          <label>Aspect ratio<select value={ratio} on:change={(event) => { setRatio(event.currentTarget.value); event.currentTarget.value = ratio }}><option value="free">Current</option><option value="original" disabled={!asset}>Original</option><option value="1">1:1</option><option value="1.3333333333">4:3</option><option value="0.75">3:4</option><option value="1.5">3:2</option><option value="0.6666666667">2:3</option><option value="1.7777777778">16:9</option></select></label>
+          <button class="aspect-lock" aria-label="Lock aspect ratio" aria-pressed={slot.locked} title={slot.locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'} on:click={() => { slot!.locked = !slot!.locked; project = project }}>{#if slot.locked}<Lock size={14} aria-hidden="true" />{:else}<LockOpen size={14} aria-hidden="true" />{/if}</button>
+        </div>
         <div class="button-row"><button on:click={() => splitSelected('right')}><SplitSquareHorizontal size={14} aria-hidden="true" />Split right</button><button on:click={() => splitSelected('below')}><SplitSquareVertical size={14} aria-hidden="true" />Split below</button></div>
         <button class="full" on:click={() => { swapFrom = swapFrom ? null : slot!.id; message = swapFrom ? 'Select another slot to swap photos. Press Escape to cancel.' : 'Swap cancelled.'; canvasWrap.focus() }}><ArrowLeftRight size={14} aria-hidden="true" />{swapFrom ? 'Cancel swap' : 'Swap photos'}</button>
         <div class="button-row"><button on:click={() => moveSlot(-1)}><ArrowDown size={14} aria-hidden="true" />Send backward</button><button on:click={() => moveSlot(1)}><ArrowUp size={14} aria-hidden="true" />Bring forward</button></div>

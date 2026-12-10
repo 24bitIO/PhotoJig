@@ -54,6 +54,7 @@ slot opens its properties, and opening another group deselects the slot.
    project order; the search wraps around the list.
    The **Original** aspect ratio uses the selected photo's dimensions before
    any rotation or cropping; it is unavailable for empty slots.
+   Use the lock button beside **Aspect ratio** to lock or unlock the slot.
    **Split right** and **Split below** divide the selected slot in half and
    select a new empty slot. The original keeps its photo and crop; splitting a
    locked slot updates its locked ratio. Empty slots are marked in the preview
