@@ -3,5 +3,17 @@
   "identifier": "default",
   "description": "Main application window",
   "windows": ["main"],
-  "permissions": ["core:default", "core:window:allow-destroy", "dialog:default"]
+  "permissions": [
+    "core:default",
+    "core:window:allow-destroy",
+    "dialog:default",
+    {
+      "identifier": "http:default",
+      "allow": [{ "url": "https://studiotech.uk/photojig/latest.json" }]
+    },
+    {
+      "identifier": "opener:allow-open-url",
+      "allow": [{ "url": "https://studiotech.uk/photojig" }]
+    }
+  ]
 }

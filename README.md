@@ -18,6 +18,37 @@ and `cargo test --manifest-path src-tauri/Cargo.toml` run the frontend checks,
 layout tests and Rust tests. The browser-only Vite preview does not provide
 native dialogs, project file access or export.
 
+PhotoJig checks for updates at startup. Use **Check for updates** beside the
+app name to check manually. Update notices link to the download page; updates
+are not installed automatically.
+
+## Publish a macOS release
+
+Run on macOS:
+
+```sh
+npm run publish
+```
+
+The interactive prompt offers a patch increment, another stable
+`major.minor.patch` version, or no change. It updates the app and lockfile
+versions together before building. Without an interactive terminal, the
+current version is used. If a later build or notarization fails, the selected
+version remains in the project for the next attempt.
+
+This builds the host architecture's DMG, verifies its Developer ID signature,
+notarizes and staples it, and copies it to `../studiotech.uk/public/photojig/`.
+Older DMGs for the same architecture are moved into that folder's `archive/`.
+The website must then be rebuilt and deployed; the script does not deploy it.
+Set `PHOTOJIG_WEBSITE_ROOT` if the website checkout is elsewhere.
+
+The script uses the standard Tauri `APPLE_SIGNING_IDENTITY` and notarization
+environment variables. If they are not set, it invokes
+`~/.local/bin/tauri-notarize` to prompt for them. Apple may prompt for the
+app-specific password a second time to notarize the DMG. Alternatively, set
+`PHOTOJIG_NOTARY_PROFILE` to a configured `xcrun notarytool` keychain profile
+for that second notarization step. Do not commit credentials.
+
 ## Create a collage
 
 The sidebar groups are collapsible; opening one closes the others. Selecting a

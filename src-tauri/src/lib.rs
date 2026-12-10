@@ -77,6 +77,20 @@ fn drag_positions_are_logical() -> bool {
     cfg!(target_os = "macos")
 }
 
+#[derive(serde::Serialize)]
+struct UpdateTarget {
+    platform: &'static str,
+    arch: &'static str,
+}
+
+#[tauri::command]
+fn update_target() -> UpdateTarget {
+    UpdateTarget {
+        platform: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+    }
+}
+
 #[tauri::command]
 async fn image_preview(
     path: String,
@@ -129,12 +143,15 @@ async fn export_layout(
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_http::init())
+        .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             open_project,
             save_project,
             save_project_as,
             import_images,
             drag_positions_are_logical,
+            update_target,
             image_preview,
             export_layout
         ])

@@ -1,11 +1,15 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte'
+  import { getVersion } from '@tauri-apps/api/app'
   import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
-  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Lock, LockOpen, Plus, Redo2, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { fetch as tauriFetch } from '@tauri-apps/plugin-http'
+  import { openUrl } from '@tauri-apps/plugin-opener'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Lock, LockOpen, Plus, Redo2, RefreshCw, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { History } from './history'
   import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
+  import { checkForUpdate, DOWNLOAD_URL } from './updates'
 
   const canvasResolution = 2400
   const overlayScale = canvasResolution / 1200
@@ -43,6 +47,10 @@
   let workspacePan: { pointerId: number; x: number; y: number; left: number; top: number } | null = null
   let message = 'Create or open a project to get started.'
   let busy = false
+  let checkingUpdates = false
+  let updateNotice: { kind: 'available' | 'info' | 'error'; text: string } | null = null
+  let updateOpenError = ''
+  let updateMounted = false
   let dpi = 300
   let arrangement: 'grid' | 'mixed' = 'grid'
   let resizeMode: 'neighbors' | 'free' = 'neighbors'
@@ -183,6 +191,29 @@
     observeHistory(JSON.stringify(project))
     busy = true
     try { await action() } catch (error) { message = String(error) } finally { busy = false; progress = null }
+  }
+
+  async function checkUpdates(showCurrent = false) {
+    if (checkingUpdates) return
+    checkingUpdates = true
+    try {
+      const [current, target] = await Promise.all([getVersion(), invoke<{ platform: string; arch: string }>('update_target')])
+      const update = await checkForUpdate(current, target.platform, target.arch, tauriFetch)
+      if (!updateMounted) return
+      if (update.kind === 'available') updateNotice = { kind: 'available', text: `PhotoJig ${update.version} is available.` }
+      else if (showCurrent) updateNotice = { kind: 'info', text: update.kind === 'current' ? `PhotoJig ${current} is up to date.` : 'No release is available for this platform yet.' }
+      updateOpenError = ''
+    } catch (error) {
+      console.error('Update check failed:', error)
+      if (updateMounted && showCurrent) updateNotice = { kind: 'error', text: `Update check failed: ${String(error)}` }
+    } finally {
+      checkingUpdates = false
+    }
+  }
+
+  async function openDownload() {
+    try { await openUrl(DOWNLOAD_URL); updateOpenError = '' }
+    catch (error) { updateOpenError = `Cannot open download page: ${String(error)}` }
   }
 
   async function discardChanges(): Promise<boolean> {
@@ -1055,6 +1086,8 @@
       message = 'Run PhotoJig as a desktop app to use project and export features.'
       return cleanup
     }
+    updateMounted = true
+    void checkUpdates()
     let unlisten: (() => void) | undefined
     let unlistenDrop: (() => void) | undefined
     let disposed = false
@@ -1099,7 +1132,7 @@
         } catch (error) { message = `Cannot close window: ${String(error)}` }
       }
     }).then((fn) => { if (disposed) fn(); else unlisten = fn }).catch((error: unknown) => { if (!disposed) message = `Cannot register close confirmation: ${String(error)}` })
-    return () => { disposed = true; photoDragCancel(); cleanup(); unlistenDrop?.(); unlisten?.() }
+    return () => { disposed = true; updateMounted = false; photoDragCancel(); cleanup(); unlistenDrop?.(); unlisten?.() }
   })
 </script>
 
@@ -1108,7 +1141,17 @@
 
 <div class="app">
   <aside class="panel">
-    <header class="brand"><div class="brand-mark"><Grid2X2 size={23} aria-hidden="true" /></div><div><h1>PhotoJig</h1><p>COLLAGE STUDIO</p></div></header>
+    <header class="brand"><div class="brand-mark"><Grid2X2 size={23} aria-hidden="true" /></div><div><h1>PhotoJig</h1><p>COLLAGE STUDIO</p></div>{#if isTauri()}<button class="check-updates" disabled={checkingUpdates} title="Check for updates" aria-label="Check for updates" on:click={() => checkUpdates(true)}><RefreshCw size={14} aria-hidden="true" /></button>{/if}</header>
+    {#if updateNotice}
+      <div class="update-notice" role="status">
+        <div>
+          <span>{updateNotice.text}</span>
+          {#if updateNotice.kind === 'available'}<button class="update-link" on:click={openDownload}>Download</button>{/if}
+          {#if updateOpenError}<div class="update-error">{updateOpenError}</div>{/if}
+        </div>
+        <button class="update-dismiss" aria-label="Dismiss update notice" on:click={() => { updateNotice = null; updateOpenError = '' }}><X size={14} aria-hidden="true" /></button>
+      </div>
+    {/if}
     <div class="progress-panel" role="status" aria-live="polite">
       {#if displayProgress}
         <div class="progress-heading">
