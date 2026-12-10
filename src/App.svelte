@@ -8,7 +8,7 @@
   import { openUrl } from '@tauri-apps/plugin-opener'
   import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Lock, LockOpen, Plus, Redo2, RefreshCw, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
   import { History } from './history'
-  import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
+  import { addPhotosToLayout, customPuzzleSize, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setCustomDimension, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
   import { checkForUpdate, DOWNLOAD_URL } from './updates'
 
   const canvasResolution = 2400
@@ -529,6 +529,12 @@
     message = 'Unlocked all slots in this layout.'
   }
   function setPreset(pieces: number) {
+    if (pieces === customPuzzleSize) {
+      clearSizeWarning()
+      layout.pieces = customPuzzleSize
+      project = project
+      return
+    }
     const preset = presets.find((item) => item.pieces === pieces)
     if (!preset) return
     const portrait = layout.widthCm < layout.heightCm
@@ -544,6 +550,19 @@
     layout.widthCm = newWidth
     layout.heightCm = newHeight
     project = project
+  }
+  function changeCustomDimension(axis: 'widthCm' | 'heightCm', input: HTMLInputElement) {
+    const error = setCustomDimension(layout, axis, input.valueAsNumber)
+    if (error === 'invalid') {
+      message = 'Enter a dimension between 1 and 200 cm.'
+    } else if (error === 'locked') {
+      warnLockedSlots()
+    } else {
+      clearSizeWarning()
+      project = project
+      message = 'Puzzle size updated.'
+    }
+    input.value = String(layout[axis])
   }
   function swapOrientation() {
     if (layout.widthCm !== layout.heightCm && layout.slots.some((item) => item.locked)) {
@@ -587,7 +606,7 @@
     selectSlot(empty.id)
     swapFrom = null
     project = project
-    message = `Created an empty slot ${direction}. Select a photo to fill it.`
+    message = `Created an empty slot ${direction}. Use an unused photo or drop one onto it.`
   }
   function usePhoto(item: Asset) {
     if (!slot) return
@@ -744,7 +763,7 @@
     }
     if (!slot) return
     if (!edge && event.altKey && resizeMode !== 'free') {
-      message = 'Switch to free resize to move a slot.'
+      message = 'Switch to Layer mode to move a slot.'
       return
     }
     const bounds = canvas.getBoundingClientRect()
@@ -1195,11 +1214,18 @@
         <label>Puzzle size <span>{layout.widthCm} × {layout.heightCm} cm</span>
           <select value={layout.pieces} on:change={(event) => { setPreset(Number(event.currentTarget.value)); event.currentTarget.value = String(layout.pieces) }}>
             {#each presets as preset}<option value={preset.pieces}>{preset.pieces} pieces · {preset.widthCm} × {preset.heightCm} cm</option>{/each}
+            <option value={customPuzzleSize}>Custom</option>
           </select>
         </label>
         <button aria-label="Swap orientation" title="Swap orientation" on:click={swapOrientation}><RotateCw size={14} aria-hidden="true" /></button>
         <button aria-label="Unlock all slots" title="Unlock all slots in this layout" disabled={!layout.slots.some((item) => item.locked)} on:click={unlockAllSlots}><LockOpen size={14} aria-hidden="true" /></button>
       </div>
+      {#if layout.pieces === customPuzzleSize}
+        <div class="two-col">
+          <label>Width (cm)<input type="number" min="1" max="200" step="any" value={layout.widthCm} on:change={(event) => changeCustomDimension('widthCm', event.currentTarget)} /></label>
+          <label>Height (cm)<input type="number" min="1" max="200" step="any" value={layout.heightCm} on:change={(event) => changeCustomDimension('heightCm', event.currentTarget)} /></label>
+        </div>
+      {/if}
       {#if sizeWarning}<p class="size-warning" role="alert">{sizeWarning}</p>{/if}
       <div class="two-col">
         <label>Border (mm)<input type="number" min="0" max="100" step="0.5" value={layout.borderMm} on:change={(event) => { layout.borderMm = Math.max(0, Math.min(100, Number(event.currentTarget.value))); event.currentTarget.value = String(layout.borderMm); project = project }} /></label>
@@ -1258,14 +1284,34 @@
       <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'slot'} aria-controls="slot-controls" on:click={() => togglePanel('slot')}>Slot properties<ChevronDown size={16} aria-hidden="true" /></button></h2>
       <div id="slot-controls" hidden={openPanel !== 'slot'}>
       {#if slot}
-        <label>Photo<select bind:value={slot.assetId} on:change={() => { ratio = 'free'; project = project }}><option value={null}>Empty slot</option>{#each project.assets as item}<option value={item.id} class:used={usedAssetIds.has(item.id)}>{item.name}{usedAssetIds.has(item.id) ? ' (used in layout)' : ''}</option>{/each}</select></label>
-        <div class="button-row photo-navigation">
+       <div class="slot-content">
+       <div class="slot-photo"><span>Photo</span><span title={asset?.name ?? ''}>{asset?.name ?? (slot.assetId ? 'Photo unavailable' : 'Empty slot')}</span></div>
+       <div class="button-row">
           <button disabled={!previousUnused} on:click={() => previousUnused && usePhoto(previousUnused)}><ChevronLeft size={14} aria-hidden="true" />Previous unused</button>
           <button disabled={!nextUnused} on:click={() => nextUnused && usePhoto(nextUnused)}>Next unused<ChevronRight size={14} aria-hidden="true" /></button>
         </div>
-        <label>Resize mode<select bind:value={resizeMode}><option value="neighbors">Adjust neighbors</option><option value="free">Free resize</option></select></label>
+        <div class="slot-sizing-row">
+          <label>Resize mode<select bind:value={resizeMode}><option value="neighbors">Shove</option><option value="free">Layer</option></select></label>
+          <div class="layout-control-row">
+            <label>Aspect ratio<select value={ratio} on:change={(event) => { setRatio(event.currentTarget.value); event.currentTarget.value = ratio }}><option value="free">Current</option><option value="original" disabled={!asset}>Original</option><option value="1">1:1</option><option value="1.3333333333">4:3</option><option value="0.75">3:4</option><option value="1.5">3:2</option><option value="0.6666666667">2:3</option><option value="1.7777777778">16:9</option></select></label>
+            <button class="aspect-lock" aria-label="Lock aspect ratio" aria-pressed={slot.locked} title={slot.locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'} on:click={() => { slot!.locked = !slot!.locked; project = project }}>{#if slot.locked}<Lock size={14} aria-hidden="true" />{:else}<LockOpen size={14} aria-hidden="true" />{/if}</button>
+          </div>
+        </div>
+        <div class="button-row"><button on:click={() => splitSelected('right')}><SplitSquareHorizontal size={14} aria-hidden="true" />Split right</button><button on:click={() => splitSelected('below')}><SplitSquareVertical size={14} aria-hidden="true" />Split below</button></div>
+        <div class="button-row"><button on:click={() => moveSlot(-1)}><ArrowDown size={14} aria-hidden="true" />Send backward</button><button on:click={() => moveSlot(1)}><ArrowUp size={14} aria-hidden="true" />Bring forward</button></div>
+        <div class="button-row"><button on:click={() => { swapFrom = swapFrom ? null : slot!.id; message = swapFrom ? 'Select another slot to swap photos. Press Escape to cancel.' : 'Swap cancelled.'; canvasWrap.focus() }}><ArrowLeftRight size={14} aria-hidden="true" />{swapFrom ? 'Cancel swap' : 'Swap photos'}</button><button on:click={() => run(deleteSelectedSlot)}><Trash2 size={14} aria-hidden="true" />Delete slot</button></div>
+        {#if asset}
+          <div class="two-col">
+          <label>Zoom <span>{slot.zoom.toFixed(2)}×</span><input type="range" min="1" max="5" step="0.01" bind:value={slot.zoom} use:historyRange /></label>
+          <label>Rotation <span>{slot.rotation}°</span><input type="range" min="-180" max="180" step="1" bind:value={slot.rotation} use:historyRange /></label>
+          </div>
+          <div class="two-col">
+          <label>Horizontal crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panX} use:historyRange /></label>
+          <label>Vertical crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panY} use:historyRange /></label>
+          </div>
+        {/if}
         <details>
-          <summary>Slot measurements</summary>
+          <summary>Dimensions</summary>
         <div class="two-col">
           <label>Width (%)<input type="number" min="1" max="100" step="1" value={Math.round(slot.w * 1000) / 10} on:change={(event) => { resizeSelected('w', Number(event.currentTarget.value) / 100); event.currentTarget.value = String(Math.round(slot!.w * 1000) / 10) }} /></label>
           <label>Height (%)<input type="number" min="1" max="100" step="1" value={Math.round(slot.h * 1000) / 10} on:change={(event) => { resizeSelected('h', Number(event.currentTarget.value) / 100); event.currentTarget.value = String(Math.round(slot!.h * 1000) / 10) }} /></label>
@@ -1277,28 +1323,18 @@
           </div>
         {/if}
         </details>
-        <div class="layout-control-row aspect-row">
-          <label>Aspect ratio<select value={ratio} on:change={(event) => { setRatio(event.currentTarget.value); event.currentTarget.value = ratio }}><option value="free">Current</option><option value="original" disabled={!asset}>Original</option><option value="1">1:1</option><option value="1.3333333333">4:3</option><option value="0.75">3:4</option><option value="1.5">3:2</option><option value="0.6666666667">2:3</option><option value="1.7777777778">16:9</option></select></label>
-          <button class="aspect-lock" aria-label="Lock aspect ratio" aria-pressed={slot.locked} title={slot.locked ? 'Unlock aspect ratio' : 'Lock aspect ratio'} on:click={() => { slot!.locked = !slot!.locked; project = project }}>{#if slot.locked}<Lock size={14} aria-hidden="true" />{:else}<LockOpen size={14} aria-hidden="true" />{/if}</button>
         </div>
-        <div class="button-row"><button on:click={() => splitSelected('right')}><SplitSquareHorizontal size={14} aria-hidden="true" />Split right</button><button on:click={() => splitSelected('below')}><SplitSquareVertical size={14} aria-hidden="true" />Split below</button></div>
-        <button class="full" on:click={() => { swapFrom = swapFrom ? null : slot!.id; message = swapFrom ? 'Select another slot to swap photos. Press Escape to cancel.' : 'Swap cancelled.'; canvasWrap.focus() }}><ArrowLeftRight size={14} aria-hidden="true" />{swapFrom ? 'Cancel swap' : 'Swap photos'}</button>
-        <div class="button-row"><button on:click={() => moveSlot(-1)}><ArrowDown size={14} aria-hidden="true" />Send backward</button><button on:click={() => moveSlot(1)}><ArrowUp size={14} aria-hidden="true" />Bring forward</button></div>
-        <button class="full" on:click={() => run(deleteSelectedSlot)}><Trash2 size={14} aria-hidden="true" />Delete slot</button>
-        {#if asset}
-          <label>Zoom <span>{slot.zoom.toFixed(2)}×</span><input type="range" min="1" max="5" step="0.01" bind:value={slot.zoom} use:historyRange /></label>
-          <label>Rotation <span>{slot.rotation}°</span><input type="range" min="-180" max="180" step="1" bind:value={slot.rotation} use:historyRange /></label>
-          <label>Horizontal crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panX} use:historyRange /></label>
-          <label>Vertical crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panY} use:historyRange /></label>
-        {/if}
       {:else}<p class="hint">Select a photo on the canvas to edit its slot and crop.</p>{/if}
       </div>
     </section>
     <section>
       <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'export'} aria-controls="export-controls" on:click={() => togglePanel('export')}>Export<ChevronDown size={16} aria-hidden="true" /></button></h2>
       <div id="export-controls" hidden={openPanel !== 'export'}>
-      <label>Resolution (DPI)<input type="number" min="1" max="1200" step="1" value={dpi} on:change={(event) => { dpi = Math.max(1, Math.min(1200, Math.round(Number(event.currentTarget.value)))); event.currentTarget.value = String(dpi) }} /></label>
-      <div class="button-row"><button disabled={busy} on:click={() => run(() => exportImage('png'))}><Download size={14} aria-hidden="true" />Export PNG</button><button disabled={busy} on:click={() => run(() => exportImage('jpg'))}><Download size={14} aria-hidden="true" />Export JPEG</button></div>
+      <div class="export-row">
+        <label>DPI<input aria-label="Resolution (DPI)" type="number" min="1" max="600" step="1" value={dpi} on:change={(event) => { dpi = Math.max(1, Math.min(600, Math.round(Number(event.currentTarget.value)))); event.currentTarget.value = String(dpi) }} /></label>
+        <button disabled={busy} on:click={() => run(() => exportImage('png'))}><Download size={14} aria-hidden="true" />Export PNG</button>
+        <button disabled={busy} on:click={() => run(() => exportImage('jpg'))}><Download size={14} aria-hidden="true" />Export JPEG</button>
+      </div>
       </div>
     </section>
     </fieldset>
@@ -1313,9 +1349,9 @@
       <button class="small add-layout" disabled={busy} on:click={addLayout}><Plus size={14} aria-hidden="true" />Add layout</button>
     </div>
     <div class="workspace-content" role="tabpanel" id="layout-panel" aria-labelledby={`layout-tab-${selectedLayout}`} tabindex="0">
-    <div class="workspace-header"><div><p class="eyebrow">YOUR CANVAS</p><h2>{layout.name}</h2></div><span>{layout.pieces} PIECES <i>·</i> {layout.widthCm} × {layout.heightCm} CM</span></div>
+    <div class="workspace-header"><div><p class="eyebrow">YOUR CANVAS</p><h2>{layout.name}</h2></div><span>{layout.pieces === customPuzzleSize ? 'CUSTOM' : `${layout.pieces} PIECES`} <i>·</i> {layout.widthCm} × {layout.heightCm} CM</span></div>
     <!-- svelte-ignore a11y_no_noninteractive_tabindex a11y_no_noninteractive_element_interactions -->
-    <div class="canvas-wrap" bind:this={canvasWrap} role="application" tabindex="0" aria-label="Collage preview. Select a slot, drag to pan its photo, pinch to zoom, or Command-drag to rotate. Scroll to move the workspace. With no slot selected, pinch to zoom and Space-drag to pan the workspace. In free resize mode, Option-drag to move a slot. Hold Command while moving or resizing to disable snapping. Use arrow keys to select slots." on:keydown={canvasKey} on:wheel|nonpassive={zoomAt} on:pointerdown={workspacePanDown} on:pointermove={workspacePanMove} on:pointerup={workspacePanEnd} on:pointercancel={workspacePanEnd}>
+    <div class="canvas-wrap" bind:this={canvasWrap} role="application" tabindex="0" aria-label="Collage preview. Select a slot, drag to pan its photo, pinch to zoom, or Command-drag to rotate. Scroll to move the workspace. With no slot selected, pinch to zoom and Space-drag to pan the workspace. In Layer mode, Option-drag to move a slot. Hold Command while moving or resizing to disable snapping. Use arrow keys to select slots." on:keydown={canvasKey} on:wheel|nonpassive={zoomAt} on:pointerdown={workspacePanDown} on:pointermove={workspacePanMove} on:pointerup={workspacePanEnd} on:pointercancel={workspacePanEnd}>
       <div class="canvas-stage">
         {#if layout.slots.length === 0}<div class="empty"><div class="empty-icon"><ImageIcon size={40} aria-hidden="true" /></div><h3>A little space for big ideas.</h3><p>Import photos and generate a layout to get started.</p></div>{/if}
         <div class="canvas-frame">

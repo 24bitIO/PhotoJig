@@ -63,12 +63,14 @@ slot opens its properties, and opening another group deselects the slot.
    multiple files dropped onto a slot are rejected.
 2. Select photos, choose a puzzle size and grid or mixed tiles, and generate
    the layout. Piece counts identify the puzzle product, not the photo count.
+   Choose **Custom** to enter a width and height between 1 and 200 cm.
+   Unlock any locked slots before changing the canvas aspect ratio.
    The photo grid marks photos used in the active layout. Use **Show** to
    display all photos or only those unused in that layout; filtering does not
    change the selection. Under **Select**, **All** selects every project photo,
    including hidden photos, and **Unused** selects those unused in the active
    layout. Drag a photo onto a slot to replace its contents and
-   reset its crop, or use the slot's photo selector without dragging.
+   reset its crop, or use the slot's unused-photo buttons without dragging.
    **Add to layout** adds selected unused photos and rearranges existing slots;
    slot contents, crop settings and locked aspect ratios are retained. If the
    layout has locks, PhotoJig may use the other arrangement to keep slot sizes
@@ -80,13 +82,12 @@ slot opens its properties, and opening another group deselects the slot.
 3. Select a slot on the canvas. Drag its photo to pan, pinch to zoom, and
    Command-drag (Ctrl-drag on Windows) to rotate. Drag an edge handle to resize;
    edges snap to the canvas and other slots. Hold Command (Ctrl on Windows)
-   while resizing to temporarily disable snapping. In free resize mode,
+   while resizing to temporarily disable snapping. In **Layer** mode,
    Option-drag (Alt-drag on Windows) moves a slot with the same snapping;
    hold Command (Ctrl on Windows) as well to move without snapping.
-   exact measurements are available under **Slot measurements**. Choose **Swap
+   Exact measurements are available under **Dimensions**. Choose **Swap
    photos** and then another slot to exchange their photos and crop settings.
-   The photo selector marks images already used in the active layout. Use
-   **Previous unused** and **Next unused** to cycle through unused photos in
+   Use **Previous unused** and **Next unused** to cycle through unused photos in
    project order; the search wraps around the list.
    The **Original** aspect ratio uses the selected photo's dimensions before
    any rotation or cropping; it is unavailable for empty slots.
@@ -113,8 +114,8 @@ slot opens its properties, and opening another group deselects the slot.
    disk. Save the project to persist the restored state. Save As to another
    folder clears history if it refers to photos not included in the saved
    project, because those files are not copied.
-   Free resize permits gaps and overlaps; use the ordering buttons to arrange
-   overlaps. Neighbor resize can adjust slots throughout the layout while
+   **Layer** permits gaps and overlaps; use the ordering buttons to arrange
+   overlaps. **Shove** can adjust slots throughout the layout while
    preserving locked aspect ratios.
 4. Add layouts using the tabs above the canvas, and name, duplicate or delete
    the active layout in **Layout settings**. A duplicate retains its slots,
@@ -126,7 +127,8 @@ slot opens its properties, and opening another group deselects the slot.
    **Unlock all slots** beside the puzzle size to unlock the active layout.
 
 Border thickness is in millimetres and applies between photos and at the outer
-edge. Empty areas use the border color. Export defaults to 300 DPI; JPEG
+edge. Empty areas use the border color. Export defaults to 300 DPI and is
+limited to 600 DPI; JPEG
 quality is fixed at 100. PNG and JPEG contain print-resolution metadata.
 Export progress shows rendered slots; encoding and saving use an indeterminate
 indicator because their remaining time is not known.
@@ -155,13 +157,13 @@ deleted and rebuilt; exports always use the original images. Any failed
 previews are reported by name. Cached previews from older sizes are not reused
 and can be removed by deleting the cache folder.
 
-Neighbor resizing allows adjacent rows or columns to stagger independently,
+Shove resizing allows adjacent rows or columns to stagger independently,
 while preserving locked aspect ratios. Gap-free layouts retain coverage;
-existing gaps or overlaps from free resizing are allowed, and previously
+existing gaps or overlaps from Layer mode are allowed, and previously
 separate slots do not overlap. Size requests are clamped when necessary.
-Switch to free resize for unconstrained sizing. Changing a slot's aspect ratio adjusts its neighbors in
-neighbor mode and may rearrange them if the current arrangement cannot fit the
+Switch to Layer mode for unconstrained sizing. Changing a slot's aspect ratio adjusts its neighbors in
+Shove mode and may rearrange them if the current arrangement cannot fit the
 requested ratio. If no valid arrangement is found, the change is rejected; use
-free mode to allow gaps or overlaps. In free mode it resizes only that slot.
+Layer mode to allow gaps or overlaps. In Layer mode it resizes only that slot.
 Unlock slots before changing canvas proportions. Layout generation uses
 aspect-ratio heuristics and may crop photos to fill slots.

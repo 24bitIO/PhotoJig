@@ -16,8 +16,8 @@ pub enum ExportProgress {
 }
 
 pub fn dimensions(layout: &Layout, dpi: u16) -> Result<(u32, u32), String> {
-    if dpi == 0 || dpi > 1200 {
-        return Err("DPI must be between 1 and 1200".into());
+    if dpi == 0 || dpi > 600 {
+        return Err("DPI must be between 1 and 600".into());
     }
     let width = (layout.width_cm / 2.54 * f64::from(dpi)).round() as u32;
     let height = (layout.height_cm / 2.54 * f64::from(dpi)).round() as u32;

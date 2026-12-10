@@ -46,6 +46,15 @@ export const presets = [
   { pieces: 2000, widthCm: 98, heightCm: 75 },
 ]
 
+export const customPuzzleSize = 0
+
+export function setCustomDimension(layout: Layout, axis: 'widthCm' | 'heightCm', value: number): 'invalid' | 'locked' | null {
+  if (!Number.isFinite(value) || value < 1 || value > 200) return 'invalid'
+  if (value !== layout[axis] && layout.slots.some((item) => item.locked)) return 'locked'
+  layout[axis] = value
+  return null
+}
+
 export function newLayout(): Layout {
   return {
     id: crypto.randomUUID(), name: 'Layout 1', ...presets[0]!,

@@ -1,10 +1,30 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
+import { addPhotosToLayout, customPuzzleSize, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, resizeSlot, setCustomDimension, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
 
 const assets: Asset[] = [1, 2, 3, 4, 5].map((n) => ({
   id: String(n), name: String(n), path: `${n}.png`, width: n === 1 ? 300 : 100, height: 100,
 }))
+
+test('custom dimensions respect project limits and locked slots', () => {
+  const layout = newLayout()
+  layout.pieces = customPuzzleSize
+  assert.equal(setCustomDimension(layout, 'widthCm', 35.5), null)
+  assert.equal(setCustomDimension(layout, 'heightCm', 200), null)
+  for (const value of [NaN, Infinity, 0, 200.01]) {
+    assert.equal(setCustomDimension(layout, 'widthCm', value), 'invalid')
+    assert.equal(layout.widthCm, 35.5)
+  }
+  layout.slots = generateGrid([assets[0]!], layout.widthCm, layout.heightCm)
+  layout.slots[0]!.locked = true
+  assert.equal(setCustomDimension(layout, 'widthCm', 35.5), null)
+  assert.equal(setCustomDimension(layout, 'widthCm', 1), 'locked')
+  assert.equal(layout.widthCm, 35.5)
+  layout.slots[0]!.locked = false
+  assert.equal(setCustomDimension(layout, 'widthCm', 1), null)
+  const copy = duplicateLayout(JSON.parse(JSON.stringify(layout)), [layout])
+  assert.deepEqual([copy.pieces, copy.widthCm, copy.heightCm], [customPuzzleSize, 1, 200])
+})
 
 test('duplicating a layout preserves its contents independently with distinct IDs and names', () => {
   const original = newLayout()

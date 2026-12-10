@@ -596,6 +596,18 @@ fn export_rotates_photo_inside_its_slot() {
 }
 
 #[test]
+fn export_resolution_is_limited_to_600_dpi() {
+    let project = project();
+    let layout = &project.layouts[0];
+    assert_eq!(render::dimensions(layout, 600).unwrap(), (600, 300));
+    assert_eq!(
+        render::dimensions(layout, 601).unwrap_err(),
+        "DPI must be between 1 and 600"
+    );
+    assert!(render::dimensions(layout, 0).is_err());
+}
+
+#[test]
 fn rejects_traversal_and_excessive_export() {
     assert!(!crate::model::valid_media_path("Media/../elsewhere"));
     let mut project = project();
@@ -605,7 +617,7 @@ fn rejects_traversal_and_excessive_export() {
         render::dimensions(&project.layouts[0], 300).unwrap(),
         (11575, 8858)
     );
-    assert!(render::dimensions(&project.layouts[0], 1200).is_err());
+    assert!(render::dimensions(&project.layouts[0], 600).is_err());
 }
 
 #[test]

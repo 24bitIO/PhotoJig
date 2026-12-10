@@ -6,7 +6,7 @@ type Terms = [string, number][]
 type Edge = 'start' | 'end'
 type ResizeRequest = { axis: 'w' | 'h'; value: number; edge?: Edge } | { ratio: number }
 const epsilon = 1e-7
-export const NO_TILING_FIT = 'Could not fit this size or aspect ratio with the locked slots. Try free resize to allow gaps or overlaps.'
+export const NO_TILING_FIT = 'Could not fit this size or aspect ratio with the locked slots. Try Layer mode to allow gaps or overlaps.'
 
 function solve(model: Model): Record<string, unknown> & { feasible: boolean } {
   const result = solver.Solve(model)
