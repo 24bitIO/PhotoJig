@@ -3,8 +3,12 @@
   import { Channel, invoke, isTauri } from '@tauri-apps/api/core'
   import { getCurrentWindow } from '@tauri-apps/api/window'
   import { ask, open, save } from '@tauri-apps/plugin-dialog'
-  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, ChevronLeft, ChevronRight, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, Plus, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
-  import { findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
+  import { ArrowDown, ArrowLeftRight, ArrowUp, CheckCheck, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, CopyPlus, Download, FilePlus, FolderOpen, Grid2X2, Image as ImageIcon, ImageOff, ImagePlus, LayoutGrid, LockOpen, Plus, Redo2, RotateCw, Save, SaveAll, SplitSquareHorizontal, SplitSquareVertical, Trash2, Undo2, X, ZoomIn, ZoomOut } from '@lucide/svelte'
+  import { History } from './history'
+  import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, newProject, presets, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Layout, type Project, type Slot } from './model'
+
+  const canvasResolution = 2400
+  const overlayScale = canvasResolution / 1200
 
   interface Progress { label: string; completed: number; total: number }
   interface ImportProgress { completed: number; total: number; name: string }
@@ -12,13 +16,22 @@
   let project: Project = newProject()
   let projectPath: string | null = null
   let savedJson = JSON.stringify(project)
+  const history = new History(savedJson)
+  let canUndo = false
+  let canRedo = false
+  let wheelHistoryTimer: ReturnType<typeof setTimeout> | undefined
   let selectedLayout = project.layouts[0]!.id
   let selectedSlot: string | null = null
+  let openPanel: 'layout' | 'photos' | 'slot' | 'export' | null = 'layout'
   let selectedAssets: string[] = []
+  let photoFilter: 'all' | 'unused' = 'all'
   let previews: Record<string, HTMLImageElement> = {}
   let pendingPreviews = new Set<string>()
   let progress: Progress | null = null
+  let previewProgress: Progress | null = null
+  let previewGeneration = 0
   let canvas: HTMLCanvasElement
+  let overlay: HTMLCanvasElement
   let canvasWrap: HTMLDivElement
   let workspace: HTMLElement
   let viewportWidth = 0
@@ -29,15 +42,23 @@
   let message = 'Create or open a project to get started.'
   let busy = false
   let dpi = 300
-  let arrangement = 'grid'
+  let arrangement: 'grid' | 'mixed' = 'grid'
   let resizeMode: 'neighbors' | 'free' = 'neighbors'
   let ratio = 'free'
   let swapFrom: string | null = null
   let drag: DragState | null = null
   let pendingMove: { x: number; y: number; disableSnap: boolean } | null = null
   let snapGuides: { axis: 'x' | 'y'; position: number }[] = []
+  let draggedAsset: string | null = null
+  let dropTarget: string | null = null
+  let blockedSlots = new Set<string>()
+  let blockedSlotsVersion = 0
+  let sizeWarning = ''
+  let blockedSlotsTimer: ReturnType<typeof setTimeout> | undefined
   let moveFrame = 0
+  let drawFrame = 0
   let gestureActive = false
+  let gestureHasScale = false
   let pinch: { initialZoom: number; slotId: string | null } | null = null
 
   type Edge = 'left' | 'right' | 'top' | 'bottom'
@@ -59,19 +80,105 @@
   $: slot = layout.slots.find((item) => item.id === selectedSlot)
   $: asset = slot ? project.assets.find((item) => item.id === slot.assetId) : undefined
   $: usedAssetIds = new Set(layout.slots.flatMap((item) => item.assetId ? [item.assetId] : []))
+  $: visibleAssets = photoFilter === 'unused' ? project.assets.filter((item) => !usedAssetIds.has(item.id)) : project.assets
+  $: projectUsedAssetIds = new Set(project.layouts.flatMap((item) => item.slots.flatMap((entry) => entry.assetId ? [entry.assetId] : [])))
+  $: selectedUnusedCount = selectedAssets.filter((id) => !usedAssetIds.has(id)).length
+  $: selectedRemovableCount = selectedAssets.filter((id) => !projectUsedAssetIds.has(id)).length
   $: previousUnused = slot && findUnusedAsset(project.assets, usedAssetIds, slot.assetId, -1)
   $: nextUnused = slot && findUnusedAsset(project.assets, usedAssetIds, slot.assetId, 1)
-  $: dirty = isDirty(project, layout, slot, savedJson)
+  $: projectJson = serializeProject(project, layout, slot)
+  $: dirty = projectJson !== savedJson
+  $: observeHistory(projectJson)
+  $: displayProgress = progress ?? previewProgress
   $: fitWidth = Math.max(1, Math.min(viewportWidth - 70, (viewportHeight - 70) * layout.widthCm / layout.heightCm))
   $: fitHeight = fitWidth * layout.heightCm / layout.widthCm
-  $: if (canvas && layout) draw(canvas, layout, project.assets, previews, selectedSlot, slot, snapGuides)
+  $: if (canvas && layout) scheduleDraw(canvas, layout, project.assets, previews, slot)
+  $: if (overlay && canvas && layout) drawOverlay(overlay, canvas, layout, selectedSlot, snapGuides, dropTarget)
 
-  function isDirty(current: Project, _layout: Layout, _slot: Slot | undefined, saved: string) {
-    return JSON.stringify(current) !== saved
+  function serializeProject(current: Project, _layout: Layout, _slot: Slot | undefined) {
+    return JSON.stringify(current)
+  }
+  function updateHistoryButtons() {
+    canUndo = history.canUndo
+    canRedo = history.canRedo
+  }
+  function observeHistory(snapshot: string) {
+    history.observe(snapshot)
+    updateHistoryButtons()
+  }
+  function beginHistory() {
+    endWheelHistory()
+    history.begin(JSON.stringify(project))
+    updateHistoryButtons()
+  }
+  function endHistory() {
+    history.end(JSON.stringify(project))
+    updateHistoryButtons()
+  }
+  function endWheelHistory() {
+    if (wheelHistoryTimer === undefined) return
+    clearTimeout(wheelHistoryTimer)
+    wheelHistoryTimer = undefined
+    endHistory()
+  }
+  function resetHistory() {
+    if (wheelHistoryTimer !== undefined) clearTimeout(wheelHistoryTimer)
+    wheelHistoryTimer = undefined
+    history.reset(JSON.stringify(project))
+    updateHistoryButtons()
+  }
+  function historyRange(node: HTMLInputElement) {
+    const keydown = (event: KeyboardEvent) => {
+      if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown'].includes(event.key)) beginHistory()
+    }
+    node.addEventListener('pointerdown', beginHistory)
+    node.addEventListener('pointerup', endHistory)
+    node.addEventListener('pointercancel', endHistory)
+    node.addEventListener('keydown', keydown)
+    node.addEventListener('keyup', endHistory)
+    node.addEventListener('blur', endHistory)
+    return { destroy() {
+      node.removeEventListener('pointerdown', beginHistory)
+      node.removeEventListener('pointerup', endHistory)
+      node.removeEventListener('pointercancel', endHistory)
+      node.removeEventListener('keydown', keydown)
+      node.removeEventListener('keyup', endHistory)
+      node.removeEventListener('blur', endHistory)
+    } }
+  }
+  function applyHistory(direction: 'undo' | 'redo') {
+    if (busy) return
+    if (drag) finishDrag(true)
+    endWheelHistory()
+    if (pinch?.slotId) endHistory()
+    pinch = null
+    gestureActive = false
+    gestureHasScale = false
+    const snapshot = direction === 'undo' ? history.undo(JSON.stringify(project)) : history.redo(JSON.stringify(project))
+    updateHistoryButtons()
+    if (snapshot === undefined) return
+    clearSizeWarning()
+    const oldAssets = JSON.stringify(project.assets)
+    const restored: Project = JSON.parse(snapshot)
+    project = restored
+    if (!restored.layouts.some((item) => item.id === selectedLayout)) selectedLayout = restored.layouts[0]!.id
+    const currentLayout = restored.layouts.find((item) => item.id === selectedLayout)!
+    if (!currentLayout.slots.some((item) => item.id === selectedSlot)) {
+      selectedSlot = null
+      if (openPanel === 'slot') openPanel = 'layout'
+    }
+    const assetIds = new Set(restored.assets.map((item) => item.id))
+    selectedAssets = selectedAssets.filter((id) => assetIds.has(id))
+    swapFrom = null
+    ratio = 'free'
+    if (oldAssets !== JSON.stringify(restored.assets) && projectPath) void loadPreviews(projectPath, restored.assets, true)
+    message = direction === 'undo' ? 'Undone.' : 'Redone.'
   }
 
   async function run(action: () => Promise<void>) {
     if (busy) return
+    endWheelHistory()
+    observeHistory(JSON.stringify(project))
     busy = true
     try { await action() } catch (error) { message = String(error) } finally { busy = false; progress = null }
   }
@@ -88,52 +195,91 @@
   async function saveCurrent(as = false): Promise<boolean> {
     const path = as || !projectPath ? await chooseProjectPath() : projectPath
     if (!path) return false
-    if (projectPath && path !== projectPath) {
+    const moved = !!projectPath && path !== projectPath
+    const mediaMoved = moved && projectPath!.replace(/[\\/][^\\/]+$/, '') !== path.replace(/[\\/][^\\/]+$/, '')
+    const currentMedia = new Set(project.assets.map((item) => item.path))
+    const historyHasOtherMedia = mediaMoved && history.someSnapshot((snapshot) =>
+      (JSON.parse(snapshot) as Project).assets.some((item) => !currentMedia.has(item.path)))
+    if (projectPath && moved) {
       await invoke('save_project_as', { oldPath: projectPath, newPath: path, project })
     } else {
       await invoke('save_project', { path, project })
     }
     projectPath = path
+    if (moved) void loadPreviews(path, project.assets, true, true)
     savedJson = JSON.stringify(project)
-    message = 'Project saved.'
+    if (historyHasOtherMedia) resetHistory()
+    message = historyHasOtherMedia ? 'Project saved. Undo history cleared because older photos were not copied.' : 'Project saved.'
     return true
   }
 
   async function newDocument() {
     if (!await discardChanges()) return
+    clearSizeWarning()
     project = newProject()
     projectPath = null
     selectedLayout = project.layouts[0]!.id
     selectedSlot = null
+    openPanel = 'layout'
     selectedAssets = []
     previews = {}
     pendingPreviews = new Set()
+    previewGeneration++
+    previewProgress = null
     swapFrom = null
     savedJson = JSON.stringify(project)
+    resetHistory()
     message = 'New project. Save it before importing photos.'
   }
 
-  async function loadPreviews(path: string, assets: Asset[], reuse = false) {
+  async function loadPreviews(path: string, assets: Asset[], reuse = false, refreshCache = false) {
+    const generation = ++previewGeneration
     if (!reuse) previews = {}
-    const needed = assets.filter((item) => !previews[item.id])
+    const needed = refreshCache ? assets : assets.filter((item) => !previews[item.id])
     pendingPreviews = new Set(needed.map((item) => item.id))
     const errors: string[] = []
-    for (const [index, item] of needed.entries()) {
-      progress = { label: `Preparing preview: ${item.name}`, completed: index, total: needed.length }
-      try {
-        const url = await invoke<string>('image_preview', { path, relative: item.path, width: item.width, height: item.height })
-        const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-          const next = new Image()
-          next.onload = () => resolve(next)
-          next.onerror = () => reject(new Error('Preview image could not be displayed'))
-          next.src = url
-        })
-        previews = { ...previews, [item.id]: image }
-      } catch (error) { errors.push(`${item.name}: ${String(error)}`) }
-      pendingPreviews.delete(item.id)
-      pendingPreviews = new Set(pendingPreviews)
-      progress = { label: `Preparing preview: ${item.name}`, completed: index + 1, total: needed.length }
+    let nextIndex = 0
+    let completed = 0
+    previewProgress = needed.length ? { label: 'Preparing previews', completed, total: needed.length } : null
+    async function worker() {
+      while (generation === previewGeneration) {
+        const item = needed[nextIndex++]
+        if (!item) return
+        try {
+          const args = { path, relative: item.path, width: item.width, height: item.height }
+          function readImage(url: string) {
+            return new Promise<HTMLImageElement>((resolve, reject) => {
+              const next = new Image()
+              next.onload = () => resolve(next)
+              next.onerror = () => reject(new Error('Preview image could not be displayed'))
+              next.src = url
+            })
+          }
+          let image: HTMLImageElement
+          const url = await invoke<string>('image_preview', { ...args, regenerate: false })
+          if (generation !== previewGeneration) return
+          try {
+            image = await readImage(url)
+          } catch {
+            if (generation !== previewGeneration) return
+            const replacement = await invoke<string>('image_preview', { ...args, regenerate: true })
+            image = await readImage(replacement)
+          }
+          if (generation !== previewGeneration) return
+          previews[item.id] = image
+          previews = previews
+        } catch (error) {
+          if (generation !== previewGeneration) return
+          errors.push(`${item.name}: ${String(error)}`)
+        }
+        pendingPreviews.delete(item.id)
+        pendingPreviews = pendingPreviews
+        previewProgress = { label: 'Preparing previews', completed: ++completed, total: needed.length }
+      }
     }
+    await Promise.all(Array.from({ length: Math.min(3, needed.length) }, () => worker()))
+    if (generation !== previewGeneration) return
+    previewProgress = null
     if (errors.length) message = `Some photos could not be loaded:\n${errors.join('\n')}`
   }
 
@@ -144,15 +290,18 @@
     if (!path) return
     const loaded = await invoke<Project>('open_project', { path })
     if (!loaded.layouts.length) throw new Error('Project contains no layouts.')
+    clearSizeWarning()
     project = loaded
     projectPath = path
     selectedLayout = project.layouts[0]!.id
     selectedSlot = null
+    openPanel = 'layout'
     swapFrom = null
     selectedAssets = project.assets.map((item) => item.id)
     savedJson = JSON.stringify(project)
+    resetHistory()
     message = 'Project opened.'
-    await loadPreviews(path, project.assets)
+    void loadPreviews(path, project.assets)
   }
 
   async function importPhotos() {
@@ -173,7 +322,7 @@
     savedJson = JSON.stringify(project)
     selectedAssets = project.assets.map((item) => item.id)
     message = `Imported ${sources.length} photo${sources.length === 1 ? '' : 's'}.`
-    await loadPreviews(projectPath, project.assets, true)
+    void loadPreviews(projectPath, project.assets, true)
   }
 
   async function exportImage(extension: 'png' | 'jpg') {
@@ -187,7 +336,11 @@
     message = `Exported ${output}`
   }
 
-  function changeLayout(id: string) { selectedLayout = id; selectedSlot = null; swapFrom = null; ratio = 'free' }
+  function changeLayout(id: string) {
+    clearSizeWarning()
+    selectedLayout = id
+    deselect()
+  }
   function layoutTabKey(event: KeyboardEvent, index: number) {
     let next = index
     if (event.key === 'ArrowRight') next = (index + 1) % project.layouts.length
@@ -206,6 +359,15 @@
     project.layouts.push(next)
     project = project
     changeLayout(next.id)
+    openPanel = 'layout'
+  }
+  function copyLayout() {
+    const copy = duplicateLayout(layout, project.layouts)
+    project.layouts.push(copy)
+    project = project
+    changeLayout(copy.id)
+    openPanel = 'layout'
+    message = 'Layout duplicated.'
   }
   async function removeLayout() {
     if (project.layouts.length === 1) { message = 'A project needs at least one layout.'; return }
@@ -225,6 +387,88 @@
     project = project
     message = `Generated ${layout.slots.length} photo slots.`
   }
+  async function addSelectedPhotos() {
+    const additions = project.assets.filter((item) => selectedAssets.includes(item.id) && !usedAssetIds.has(item.id))
+    if (!additions.length) { message = 'Select photos not already used in this layout.'; return }
+    if (layout.slots.length && !await ask('Adding photos will rearrange and resize the existing slots. Continue?', { title: 'Add to layout', kind: 'warning' })) return
+    await tick()
+    const result = addPhotosToLayout(layout, project.assets, additions, arrangement)
+    if (typeof result === 'string') { message = result; return }
+    layout.slots = result
+    deselect()
+    project = project
+    message = `Added ${additions.length} photo${additions.length === 1 ? '' : 's'} to the layout.`
+  }
+  async function removeSelectedPhotos() {
+    const removable = project.assets.filter((item) => selectedAssets.includes(item.id) && !projectUsedAssetIds.has(item.id))
+    if (!removable.length) { message = 'Selected photos are used in a layout and cannot be removed.'; return }
+    const skipped = selectedAssets.length - removable.length
+    const detail = skipped ? ` ${skipped} selected photo${skipped === 1 ? ' is' : 's are'} used in a layout and will be kept.` : ''
+    if (!await ask(`Remove ${removable.length} photo${removable.length === 1 ? '' : 's'} from this project? Files on disk will be kept.${detail}`, { title: 'Remove photos', kind: 'warning' })) return
+    const removed = new Set(removable.map((item) => item.id))
+    project.assets = project.assets.filter((item) => !removed.has(item.id))
+    selectedAssets = selectedAssets.filter((id) => !removed.has(id))
+    previews = Object.fromEntries(Object.entries(previews).filter(([id]) => !removed.has(id)))
+    project = project
+    if (projectPath) void loadPreviews(projectPath, project.assets, true)
+    message = `Removed ${removable.length} photo${removable.length === 1 ? '' : 's'} from the project. Files were kept.`
+  }
+  function fileNameParts(name: string): [string, string] {
+    const characters = Array.from(name)
+    return characters.length > 20 ? [characters.slice(0, -12).join(''), characters.slice(-12).join('')] : [name, '']
+  }
+  function photoDragStart(event: DragEvent, id: string) {
+    if (busy || !event.dataTransfer) { event.preventDefault(); return }
+    draggedAsset = id
+    event.dataTransfer.effectAllowed = 'copy'
+    event.dataTransfer.setData('text/plain', id)
+  }
+  function photoDragEnd() {
+    draggedAsset = null
+    dropTarget = null
+  }
+  function photoDragOver(event: DragEvent) {
+    if (busy || !draggedAsset || !event.dataTransfer) return
+    const target = slotAt(event.clientX, event.clientY)
+    dropTarget = target?.id ?? null
+    if (target) { event.preventDefault(); event.dataTransfer.dropEffect = 'copy' }
+  }
+  function photoDrop(event: DragEvent) {
+    if (busy || !draggedAsset) return
+    event.preventDefault()
+    const target = slotAt(event.clientX, event.clientY)
+    const photo = project.assets.find((item) => item.id === draggedAsset)
+    if (target && photo) {
+      Object.assign(target, { assetId: photo.id, rotation: 0, zoom: 1, panX: 0, panY: 0 })
+      project = project
+      message = `Added ${photo.name} to the slot.`
+    }
+    photoDragEnd()
+  }
+  function clearSizeWarning() {
+    if (blockedSlotsTimer !== undefined) clearTimeout(blockedSlotsTimer)
+    blockedSlotsTimer = undefined
+    blockedSlots = new Set()
+    sizeWarning = ''
+  }
+  function warnLockedSlots() {
+    clearSizeWarning()
+    blockedSlots = new Set(layout.slots.filter((item) => item.locked).map((item) => item.id))
+    blockedSlotsVersion++
+    const count = blockedSlots.size
+    sizeWarning = `${count} locked slot${count === 1 ? '' : 's'} prevent${count === 1 ? 's' : ''} this change. Unlock ${count === 1 ? 'its' : 'their'} aspect ratio${count === 1 ? '' : 's'}.`
+    message = sizeWarning
+    blockedSlotsTimer = setTimeout(() => {
+      blockedSlots = new Set()
+      blockedSlotsTimer = undefined
+    }, 3000)
+  }
+  function unlockAllSlots() {
+    for (const item of layout.slots) item.locked = false
+    clearSizeWarning()
+    project = project
+    message = 'Unlocked all slots in this layout.'
+  }
   function setPreset(pieces: number) {
     const preset = presets.find((item) => item.pieces === pieces)
     if (!preset) return
@@ -232,10 +476,11 @@
     const newWidth = portrait ? preset.heightCm : preset.widthCm
     const newHeight = portrait ? preset.widthCm : preset.heightCm
     if (layout.slots.some((item) => item.locked) && newWidth / newHeight !== layout.widthCm / layout.heightCm) {
-      message = 'Unlock slot aspect ratios before changing the canvas proportions.'
-      project = project
+      warnLockedSlots()
       return
     }
+    if (sizeWarning) message = 'Puzzle size updated.'
+    clearSizeWarning()
     layout.pieces = preset.pieces
     layout.widthCm = newWidth
     layout.heightCm = newHeight
@@ -243,9 +488,11 @@
   }
   function swapOrientation() {
     if (layout.widthCm !== layout.heightCm && layout.slots.some((item) => item.locked)) {
-      message = 'Unlock slot aspect ratios before changing the canvas proportions.'
+      warnLockedSlots()
       return
     }
+    if (sizeWarning) message = 'Orientation updated.'
+    clearSizeWarning()
     ;[layout.widthCm, layout.heightCm] = [layout.heightCm, layout.widthCm]
     project = project
   }
@@ -278,8 +525,7 @@
     const index = layout.slots.indexOf(slot)
     const empty = splitSlot(slot, direction)
     layout.slots.splice(index + 1, 0, empty)
-    selectedSlot = empty.id
-    ratio = 'free'
+    selectSlot(empty.id)
     swapFrom = null
     project = project
     message = `Created an empty slot ${direction}. Select a photo to fill it.`
@@ -341,8 +587,7 @@
     const source = layout.slots.find((item) => item.id === swapFrom)
     if (!source) { swapFrom = null; message = 'The original slot is no longer available.'; return }
     swapSlotImages(source, target)
-    selectedSlot = target.id
-    ratio = 'free'
+    selectSlot(target.id)
     swapFrom = null
     project = project
     message = 'Photos swapped.'
@@ -350,8 +595,23 @@
   function deselect() {
     if (drag) finishDrag(true)
     if (swapFrom) { swapFrom = null; message = 'Swap cancelled.' }
+    if (selectedSlot && openPanel === 'slot') openPanel = 'layout'
     selectedSlot = null
     ratio = 'free'
+  }
+  function selectSlot(id: string) {
+    if (sizeWarning) message = blockedSlots.has(id)
+      ? 'Unlock this slot’s aspect ratio in Slot properties.'
+      : 'Select a highlighted slot to unlock its aspect ratio.'
+    sizeWarning = ''
+    selectedSlot = id
+    ratio = 'free'
+    openPanel = 'slot'
+  }
+  function togglePanel(panel: NonNullable<typeof openPanel>) {
+    const next = openPanel === panel ? null : panel
+    if (panel !== 'slot' || next === null) deselect()
+    openPanel = next
   }
   function workspacePointerDown(event: PointerEvent) {
     const target = event.target
@@ -381,6 +641,15 @@
       return
     }
     const target = event.target
+    const textEditing = target instanceof Element && target.closest('input:not([type="range"]):not([type="checkbox"]):not([type="color"]), textarea, [contenteditable="true"]')
+    if ((event.metaKey || event.ctrlKey) && !event.altKey && !textEditing) {
+      const key = event.key.toLowerCase()
+      if (key === 'z' || (key === 'y' && !event.shiftKey)) {
+        event.preventDefault()
+        applyHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo')
+        return
+      }
+    }
     if (event.code === 'Space' && !selectedSlot && !event.metaKey && !event.ctrlKey && !event.altKey
       && !(target instanceof Element && target.closest('input:not([type="range"]), textarea, select, button, [contenteditable="true"]'))) {
       event.preventDefault()
@@ -410,8 +679,8 @@
     }
     const edge = slot ? handleAt(event, slot) : undefined
     if (!edge && hit?.id !== selectedSlot) {
-      selectedSlot = hit?.id ?? null
-      ratio = 'free'
+      if (hit) selectSlot(hit.id)
+      else deselect()
       return
     }
     if (!slot) return
@@ -420,6 +689,8 @@
       return
     }
     const bounds = canvas.getBoundingClientRect()
+    endWheelHistory()
+    beginHistory()
     drag = {
       kind: edge ? 'resize' : event.altKey ? 'move' : event.metaKey || event.ctrlKey ? 'rotate' : 'pan',
       id: slot.id, pointerId: event.pointerId, x: event.clientX, y: event.clientY,
@@ -538,28 +809,30 @@
     snapGuides = []
     const pointerId = drag.pointerId
     drag = null
+    endHistory()
     if (canvas.hasPointerCapture(pointerId)) canvas.releasePointerCapture(pointerId)
     if (deselectClick) deselect()
   }
   function gestureStart(event: Event) {
     event.preventDefault()
+    endWheelHistory()
     gestureActive = true
+    gestureHasScale = false
     pinch = null
     if (busy) return
     if (!slot) {
       pinch = { initialZoom: workspaceZoom, slotId: null }
     } else if (slot.assetId) {
-      if (!('clientX' in event) || typeof event.clientX !== 'number'
-        || !('clientY' in event) || typeof event.clientY !== 'number'
-        || slotAt(event.clientX, event.clientY)?.id === slot.id) {
-        pinch = { initialZoom: slot.zoom, slotId: slot.id }
-      }
+      beginHistory()
+      pinch = { initialZoom: slot.zoom, slotId: slot.id }
     }
   }
   function gestureChange(event: Event) {
     event.preventDefault()
     if (!pinch || !('scale' in event) || typeof event.scale !== 'number'
       || !Number.isFinite(event.scale) || event.scale <= 0) return
+    if (!gestureHasScale && event.scale === 1) return
+    gestureHasScale = true
     if (pinch.slotId === null) {
       if (!selectedSlot) setWorkspaceZoom(pinch.initialZoom * event.scale)
     } else if (slot?.id === pinch.slotId && slot.assetId) {
@@ -569,20 +842,27 @@
   }
   function gestureEnd(event: Event) {
     event.preventDefault()
+    if (pinch?.slotId) endHistory()
     gestureActive = false
+    gestureHasScale = false
     pinch = null
   }
   function zoomAt(event: WheelEvent) {
     if (!event.ctrlKey) return
     event.preventDefault()
-    if (busy || gestureActive) return
+    if (busy || (gestureActive && gestureHasScale)) return
     const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? canvasWrap.clientHeight : 1)
     const scale = Math.exp(-delta * 0.0015)
     if (!slot) {
       setWorkspaceZoom(workspaceZoom * scale)
-    } else if (slot.assetId && slotAt(event.clientX, event.clientY)?.id === slot.id) {
+    } else if (slot.assetId) {
+      if (!gestureActive && wheelHistoryTimer === undefined) beginHistory()
       slot.zoom = Math.max(1, Math.min(5, slot.zoom * scale))
       project = project
+      if (!gestureActive) {
+        if (wheelHistoryTimer !== undefined) clearTimeout(wheelHistoryTimer)
+        wheelHistoryTimer = setTimeout(() => { wheelHistoryTimer = undefined; endHistory() }, 250)
+      }
     }
   }
   function canvasKey(event: KeyboardEvent) {
@@ -596,16 +876,28 @@
     event.preventDefault()
     const index = layout.slots.findIndex((item) => item.id === selectedSlot)
     const direction = event.key === 'ArrowRight' ? 1 : -1
-    selectedSlot = layout.slots[(index + direction + layout.slots.length) % layout.slots.length]!.id
-    ratio = 'free'
+    selectSlot(layout.slots[(index + direction + layout.slots.length) % layout.slots.length]!.id)
   }
-  function draw(target: HTMLCanvasElement, current: Layout, assets: Asset[], images: Record<string, HTMLImageElement>, selected: string | null, _activeSlot: Slot | undefined, guides: typeof snapGuides) {
-    const width = current.widthCm >= current.heightCm ? 1200 : Math.round(1200 * current.widthCm / current.heightCm)
-    const height = current.heightCm >= current.widthCm ? 1200 : Math.round(1200 * current.heightCm / current.widthCm)
-    target.width = width
-    target.height = height
+  function scheduleDraw(target: HTMLCanvasElement, current: Layout, assets: Asset[], images: Record<string, HTMLImageElement>, activeSlot: Slot | undefined) {
+    if (drawFrame) cancelAnimationFrame(drawFrame)
+    drawFrame = requestAnimationFrame(() => {
+      drawFrame = 0
+      draw(target, current, assets, images, activeSlot)
+    })
+  }
+  function canvasSize(current: Layout) {
+    return {
+      width: current.widthCm >= current.heightCm ? canvasResolution : Math.round(canvasResolution * current.widthCm / current.heightCm),
+      height: current.heightCm >= current.widthCm ? canvasResolution : Math.round(canvasResolution * current.heightCm / current.widthCm),
+    }
+  }
+  function draw(target: HTMLCanvasElement, current: Layout, assets: Asset[], images: Record<string, HTMLImageElement>, _activeSlot: Slot | undefined) {
+    const { width, height } = canvasSize(current)
+    if (target.width !== width) target.width = width
+    if (target.height !== height) target.height = height
     const ctx = target.getContext('2d')
     if (!ctx) return
+    const assetsById = new Map(assets.map((item) => [item.id, item]))
     ctx.fillStyle = current.borderColor
     ctx.fillRect(0, 0, width, height)
     for (const item of current.slots) {
@@ -613,20 +905,11 @@
       ctx.fillStyle = current.borderColor
       ctx.fillRect(x0, y0, x1 - x0, y1 - y0)
       const w = right - left, h = bottom - top
-      const photo = assets.find((a) => a.id === item.assetId)
+      const photo = item.assetId ? assetsById.get(item.assetId) : undefined
       const image = item.assetId ? images[item.assetId] : undefined
       if (!item.assetId && w > 0 && h > 0) {
         ctx.fillStyle = '#e2e3dc'
         ctx.fillRect(left, top, w, h)
-        const bounds = target.getBoundingClientRect()
-        const fontSize = 12 * width / (bounds.width || width)
-        if (w >= fontSize * 5 && h >= fontSize * 2) {
-          ctx.fillStyle = '#75776b'
-          ctx.font = `${fontSize}px system-ui, sans-serif`
-          ctx.textAlign = 'center'
-          ctx.textBaseline = 'middle'
-          ctx.fillText('Empty slot', left + w / 2, top + h / 2, w)
-        }
       }
       if (photo && image && w > 0 && h > 0) {
         const geometry = imageGeometry(item, photo, w, h)
@@ -642,11 +925,44 @@
         ctx.restore()
       }
     }
+  }
+  function drawOverlay(target: HTMLCanvasElement, base: HTMLCanvasElement, current: Layout, selected: string | null, guides: typeof snapGuides, dropId: string | null) {
+    const { width, height } = canvasSize(current)
+    if (target.width !== width) target.width = width
+    if (target.height !== height) target.height = height
+    const ctx = target.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, width, height)
+    const bounds = base.getBoundingClientRect()
+    const fontSize = 12 * width / (bounds.width || width)
+    ctx.fillStyle = '#75776b'
+    ctx.font = `${fontSize}px system-ui, sans-serif`
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    for (const [index, item] of current.slots.entries()) {
+      if (item.assetId) continue
+      const { left, top, right, bottom } = contentRect(current, item, width, height)
+      const w = right - left, h = bottom - top
+      if (w >= fontSize * 5 && h >= fontSize * 2) {
+        ctx.save()
+        for (const later of current.slots.slice(index + 1)) {
+          const x = Math.round(later.x * width), y = Math.round(later.y * height)
+          const r = Math.round((later.x + later.w) * width), b = Math.round((later.y + later.h) * height)
+          if (x >= right || r <= left || y >= bottom || b <= top) continue
+          ctx.beginPath()
+          ctx.rect(0, 0, width, height)
+          ctx.rect(x, y, r - x, b - y)
+          ctx.clip('evenodd')
+        }
+        ctx.fillText('Empty slot', left + w / 2, top + h / 2, w)
+        ctx.restore()
+      }
+    }
     if (guides.length) {
       ctx.save()
       ctx.strokeStyle = '#ee6d35'
-      ctx.lineWidth = 2
-      ctx.setLineDash([8, 5])
+      ctx.lineWidth = 2 * overlayScale
+      ctx.setLineDash([8 * overlayScale, 5 * overlayScale])
       for (const guide of guides) {
         ctx.beginPath()
         if (guide.axis === 'x') {
@@ -660,14 +976,24 @@
       }
       ctx.restore()
     }
+    const drop = current.slots.find((item) => item.id === dropId)
+    if (drop) {
+      ctx.save()
+      ctx.fillStyle = '#ee6d3540'
+      ctx.fillRect(drop.x * width, drop.y * height, drop.w * width, drop.h * height)
+      ctx.strokeStyle = '#ee6d35'
+      ctx.lineWidth = 3 * overlayScale
+      ctx.strokeRect(drop.x * width, drop.y * height, drop.w * width, drop.h * height)
+      ctx.restore()
+    }
     const active = current.slots.find((item) => item.id === selected)
     if (active) {
       const x0 = active.x * width, y0 = active.y * height, x1 = (active.x + active.w) * width, y1 = (active.y + active.h) * height
-      const bounds = target.getBoundingClientRect()
       const handleW = 10 * width / (bounds.width || width), handleH = 10 * height / (bounds.height || height)
       ctx.strokeStyle = '#ee6d35'
-      ctx.lineWidth = 3
-      ctx.strokeRect(x0 + 1.5, y0 + 1.5, Math.max(0, x1 - x0 - 3), Math.max(0, y1 - y0 - 3))
+      const strokeWidth = 3 * overlayScale
+      ctx.lineWidth = strokeWidth
+      ctx.strokeRect(x0 + strokeWidth / 2, y0 + strokeWidth / 2, Math.max(0, x1 - x0 - strokeWidth), Math.max(0, y1 - y0 - strokeWidth))
       ctx.fillStyle = '#ee6d35'
       for (const [x, y] of [[x0, (y0 + y1) / 2], [x1, (y0 + y1) / 2], [(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1]]) {
         ctx.fillRect(x! - handleW / 2, y! - handleH / 2, handleW, handleH)
@@ -678,7 +1004,9 @@
     canvasWrap.addEventListener('gesturestart', gestureStart, { passive: false })
     canvasWrap.addEventListener('gesturechange', gestureChange, { passive: false })
     canvasWrap.addEventListener('gestureend', gestureEnd, { passive: false })
-    const observer = new ResizeObserver(() => draw(canvas, layout, project.assets, previews, selectedSlot, slot, snapGuides))
+    const observer = new ResizeObserver(() => {
+      if (overlay && canvas) drawOverlay(overlay, canvas, layout, selectedSlot, snapGuides, dropTarget)
+    })
     const viewportObserver = new ResizeObserver(() => {
       viewportWidth = canvasWrap.clientWidth
       viewportHeight = canvasWrap.clientHeight
@@ -686,8 +1014,11 @@
     observer.observe(canvas)
     viewportObserver.observe(canvasWrap)
     const cleanup = () => {
+      if (wheelHistoryTimer !== undefined) clearTimeout(wheelHistoryTimer)
+      if (blockedSlotsTimer !== undefined) clearTimeout(blockedSlotsTimer)
       observer.disconnect()
       viewportObserver.disconnect()
+      if (drawFrame) cancelAnimationFrame(drawFrame)
       canvasWrap.removeEventListener('gesturestart', gestureStart)
       canvasWrap.removeEventListener('gesturechange', gestureChange)
       canvasWrap.removeEventListener('gestureend', gestureEnd)
@@ -719,58 +1050,106 @@
   <aside class="panel">
     <header class="brand"><div class="brand-mark"><Grid2X2 size={23} aria-hidden="true" /></div><div><h1>PhotoJig</h1><p>COLLAGE STUDIO</p></div></header>
     <div class="progress-panel" role="status" aria-live="polite">
-      {#if progress}
-        <div>{progress.label}</div>
-        <progress value={progress.completed} max={progress.total} aria-label={progress.label}></progress>
-        <span>{progress.completed} / {progress.total}</span>
+      {#if displayProgress}
+        <div class="progress-heading">
+          <span title={displayProgress.label}>{displayProgress.label}</span>
+          <span>{displayProgress.completed} / {displayProgress.total}</span>
+        </div>
+        <progress value={displayProgress.completed} max={displayProgress.total} aria-label={displayProgress.label}></progress>
       {:else}
-        <p class="status">{message}</p>
+        <div class="status" title={message}>{message}</div>
       {/if}
     </div>
     <fieldset disabled={busy}>
-    <div class="project-name" title={projectPath ?? 'Unsaved project'}>
-      <span>{projectPath?.split(/[\\/]/).pop() ?? 'Untitled project'}</span><span>{dirty ? '●' : '✓'}</span>
-    </div>
-    <div class="button-row">
-      <button disabled={busy} on:click={() => run(newDocument)}><FilePlus size={14} aria-hidden="true" />New</button>
-      <button disabled={busy} on:click={() => run(openDocument)}><FolderOpen size={14} aria-hidden="true" />Open</button>
-      <button disabled={busy} on:click={() => run(async () => { await saveCurrent() })}><Save size={14} aria-hidden="true" />Save</button>
-      <button disabled={busy} on:click={() => run(async () => { await saveCurrent(true) })}><SaveAll size={14} aria-hidden="true" />Save as</button>
-    </div>
-
     <section>
-      <div class="section-title"><h2>Layout settings</h2><button class="small" disabled={busy} on:click={() => run(removeLayout)}><Trash2 size={14} aria-hidden="true" />Delete</button></div>
-      <label>Name <input bind:value={layout.name} /></label>
-      <label>Puzzle size
-        <select value={layout.pieces} on:change={(event) => { setPreset(Number(event.currentTarget.value)); event.currentTarget.value = String(layout.pieces) }}>
-          {#each presets as preset}<option value={preset.pieces}>{preset.pieces} pieces · {preset.widthCm} × {preset.heightCm} cm</option>{/each}
-        </select>
-      </label>
-      <div class="inline"><span>{layout.widthCm} × {layout.heightCm} cm</span><button class="small" on:click={swapOrientation}><RotateCw size={14} aria-hidden="true" />Swap orientation</button></div>
-      <div class="two-col">
-        <label>Border (mm)<input type="number" min="0" max="100" step="0.5" value={layout.borderMm} on:change={(event) => { layout.borderMm = Math.max(0, Math.min(100, Number(event.currentTarget.value))); event.currentTarget.value = String(layout.borderMm); project = project }} /></label>
-        <label>Border color<input type="color" bind:value={layout.borderColor} /></label>
+      <div class="project-header">
+        <h2 class="panel-heading">Project</h2>
+        <div class="project-name" title={projectPath ?? 'Unsaved project'}>
+          <span>{projectPath?.split(/[\\/]/).pop() ?? 'Untitled project'}</span><span role="img" aria-label={dirty ? 'Unsaved changes' : 'No unsaved changes'}>{dirty ? '●' : '✓'}</span>
+        </div>
+      </div>
+      <div class="button-row">
+        <button disabled={busy} on:click={() => run(newDocument)}><FilePlus size={14} aria-hidden="true" />New</button>
+        <button disabled={busy} on:click={() => run(openDocument)}><FolderOpen size={14} aria-hidden="true" />Open</button>
+        <button disabled={busy} on:click={() => run(async () => { await saveCurrent() })}><Save size={14} aria-hidden="true" />Save</button>
+        <button disabled={busy} on:click={() => run(async () => { await saveCurrent(true) })}><SaveAll size={14} aria-hidden="true" />Save as</button>
       </div>
     </section>
 
     <section>
-      <div class="section-title"><h2>Photos</h2><button class="small accent" disabled={busy} on:click={() => run(importPhotos)}><ImagePlus size={14} aria-hidden="true" />Import</button></div>
+      <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'layout'} aria-controls="layout-controls" on:click={() => togglePanel('layout')}>Layout settings<ChevronDown size={16} aria-hidden="true" /></button></h2>
+      <div id="layout-controls" hidden={openPanel !== 'layout'}>
+      <div class="layout-control-row">
+        <label>Name <input bind:value={layout.name} on:focus={beginHistory} on:blur={endHistory} /></label>
+        <button aria-label="Duplicate layout" title="Duplicate layout" on:click={copyLayout}><CopyPlus size={14} aria-hidden="true" /></button>
+        <button disabled={busy} on:click={() => run(removeLayout)}><Trash2 size={14} aria-hidden="true" />Delete</button>
+      </div>
+      <div class="layout-control-row">
+        <label>Puzzle size <span>{layout.widthCm} × {layout.heightCm} cm</span>
+          <select value={layout.pieces} on:change={(event) => { setPreset(Number(event.currentTarget.value)); event.currentTarget.value = String(layout.pieces) }}>
+            {#each presets as preset}<option value={preset.pieces}>{preset.pieces} pieces · {preset.widthCm} × {preset.heightCm} cm</option>{/each}
+          </select>
+        </label>
+        <button aria-label="Swap orientation" title="Swap orientation" on:click={swapOrientation}><RotateCw size={14} aria-hidden="true" /></button>
+        <button aria-label="Unlock all slots" title="Unlock all slots in this layout" disabled={!layout.slots.some((item) => item.locked)} on:click={unlockAllSlots}><LockOpen size={14} aria-hidden="true" /></button>
+      </div>
+      {#if sizeWarning}<p class="size-warning" role="alert">{sizeWarning}</p>{/if}
+      <div class="two-col">
+        <label>Border (mm)<input type="number" min="0" max="100" step="0.5" value={layout.borderMm} on:change={(event) => { layout.borderMm = Math.max(0, Math.min(100, Number(event.currentTarget.value))); event.currentTarget.value = String(layout.borderMm); project = project }} /></label>
+        <label>Border color<input type="color" bind:value={layout.borderColor} on:focus={beginHistory} on:change={endHistory} on:blur={endHistory} /></label>
+      </div>
+      </div>
+    </section>
+
+    <section>
+      <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'photos'} aria-controls="photo-controls" on:click={() => togglePanel('photos')}>Photos<ChevronDown size={16} aria-hidden="true" /></button></h2>
+      <div id="photo-controls" hidden={openPanel !== 'photos'}>
+      <div class="section-actions">
+        <button class="small accent" disabled={busy} on:click={() => run(importPhotos)}><ImagePlus size={14} aria-hidden="true" />Import</button>
+        {#if project.assets.length}
+          <label class="photo-filter">Show
+            <select bind:value={photoFilter}><option value="all">All</option><option value="unused">Unused</option></select>
+          </label>
+        {/if}
+      </div>
       {#if project.assets.length}
-        <div class="asset-actions"><button class="text-button" on:click={() => selectedAssets = project.assets.map((item) => item.id)}><CheckCheck size={13} aria-hidden="true" />Select all</button><button class="text-button" on:click={() => selectedAssets = []}><X size={13} aria-hidden="true" />Clear</button><span>{selectedAssets.length} selected</span></div>
-        <div class="asset-list">
-          {#each project.assets as item (item.id)}
-            <label class="asset-item"><input type="checkbox" checked={selectedAssets.includes(item.id)} on:change={(event) => toggleAsset(item.id, event.currentTarget.checked)} />
-              {#if previews[item.id]}<img src={previews[item.id].src} alt="" />{:else if pendingPreviews.has(item.id)}<span class="loading" aria-label="Preparing preview">…</span>{:else}<span class="missing" aria-label="Preview unavailable"><ImageOff size={16} aria-hidden="true" /></span>{/if}
-              <span class="asset-name">{item.name}</span></label>
+        <div class="asset-actions" role="group" aria-label="Photo selection">
+          <span class="asset-actions-label">Select</span>
+          <button class="text-button" title="Select all project photos" on:click={() => selectedAssets = project.assets.map((item) => item.id)}><CheckCheck size={13} aria-hidden="true" />All</button>
+          <button class="text-button" title="Select photos unused in this layout" on:click={() => selectedAssets = project.assets.filter((item) => !usedAssetIds.has(item.id)).map((item) => item.id)}><CircleDashed size={13} aria-hidden="true" />Unused</button>
+          <button class="text-button" on:click={() => selectedAssets = []}><X size={13} aria-hidden="true" />Clear</button>
+          <span class="asset-selection-count">{selectedAssets.length} selected</span>
+        </div>
+        {#if visibleAssets.length}
+        <div class="asset-list" role="list" aria-label="Project photos">
+          {#each visibleAssets as item (item.id)}
+            {@const nameParts = fileNameParts(item.name)}
+            <div class="asset-item" role="listitem" draggable="true" on:dragstart={(event) => photoDragStart(event, item.id)} on:dragend={photoDragEnd}>
+              <label title={item.name}>
+                <input type="checkbox" aria-label={`Select ${item.name}`} checked={selectedAssets.includes(item.id)} on:change={(event) => toggleAsset(item.id, event.currentTarget.checked)} />
+                <span class="asset-thumbnail">
+                  {#if previews[item.id]}<img src={previews[item.id].src} alt="" draggable="false" />{:else if pendingPreviews.has(item.id)}<span class="loading" aria-label="Preparing preview">…</span>{:else}<span class="missing" aria-label="Preview unavailable"><ImageOff size={20} aria-hidden="true" /></span>{/if}
+                  {#if usedAssetIds.has(item.id)}<span class="asset-used" role="img" aria-label="Used in current layout" title="Used in current layout"><CheckCircle2 size={16} aria-hidden="true" /></span>{/if}
+                </span>
+                <span class="asset-name" aria-hidden="true"><span>{nameParts[0]}</span><span>{nameParts[1]}</span></span>
+              </label>
+            </div>
           {/each}
+        </div>
+        {:else}<p class="hint">All photos are used in this layout.</p>{/if}
+        <div class="button-row asset-buttons">
+          <button disabled={busy || selectedRemovableCount === 0} on:click={() => run(removeSelectedPhotos)}><Trash2 size={14} aria-hidden="true" />Remove</button>
+          <button class="primary" disabled={busy || selectedUnusedCount === 0} on:click={() => run(addSelectedPhotos)}><Plus size={14} aria-hidden="true" />Add to layout</button>
         </div>
       {:else}<p class="hint">Import photos to start creating a layout.</p>{/if}
       <label>Arrangement<select bind:value={arrangement}><option value="grid">Optimized grid</option><option value="mixed">Mixed tiles</option></select></label>
       <button class="full primary" disabled={busy || selectedAssets.length === 0} on:click={() => run(generate)}><LayoutGrid size={15} aria-hidden="true" />Generate layout</button>
+      </div>
     </section>
 
     <section>
-      <div class="section-title"><h2>Selected slot</h2><span class="muted">{slot ? 'Editing' : 'None'}</span></div>
+      <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'slot'} aria-controls="slot-controls" on:click={() => togglePanel('slot')}>Slot properties<ChevronDown size={16} aria-hidden="true" /></button></h2>
+      <div id="slot-controls" hidden={openPanel !== 'slot'}>
       {#if slot}
         <label>Photo<select bind:value={slot.assetId} on:change={() => { ratio = 'free'; project = project }}><option value={null}>Empty slot</option>{#each project.assets as item}<option value={item.id} class:used={usedAssetIds.has(item.id)}>{item.name}{usedAssetIds.has(item.id) ? ' (used in layout)' : ''}</option>{/each}</select></label>
         <div class="button-row photo-navigation">
@@ -798,17 +1177,20 @@
         <div class="button-row"><button on:click={() => moveSlot(-1)}><ArrowDown size={14} aria-hidden="true" />Send backward</button><button on:click={() => moveSlot(1)}><ArrowUp size={14} aria-hidden="true" />Bring forward</button></div>
         <button class="full" on:click={() => run(deleteSelectedSlot)}><Trash2 size={14} aria-hidden="true" />Delete slot</button>
         {#if asset}
-          <label>Zoom <span>{slot.zoom.toFixed(2)}×</span><input type="range" min="1" max="5" step="0.01" bind:value={slot.zoom} /></label>
-          <label>Rotation <span>{slot.rotation}°</span><input type="range" min="-180" max="180" step="1" bind:value={slot.rotation} /></label>
-          <label>Horizontal crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panX} /></label>
-          <label>Vertical crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panY} /></label>
+          <label>Zoom <span>{slot.zoom.toFixed(2)}×</span><input type="range" min="1" max="5" step="0.01" bind:value={slot.zoom} use:historyRange /></label>
+          <label>Rotation <span>{slot.rotation}°</span><input type="range" min="-180" max="180" step="1" bind:value={slot.rotation} use:historyRange /></label>
+          <label>Horizontal crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panX} use:historyRange /></label>
+          <label>Vertical crop<input type="range" min="-1" max="1" step="0.01" bind:value={slot.panY} use:historyRange /></label>
         {/if}
       {:else}<p class="hint">Select a photo on the canvas to edit its slot and crop.</p>{/if}
+      </div>
     </section>
     <section>
-      <div class="section-title"><h2>Export</h2></div>
+      <h2 class="panel-heading"><button class="panel-toggle" aria-expanded={openPanel === 'export'} aria-controls="export-controls" on:click={() => togglePanel('export')}>Export<ChevronDown size={16} aria-hidden="true" /></button></h2>
+      <div id="export-controls" hidden={openPanel !== 'export'}>
       <label>Resolution (DPI)<input type="number" min="1" max="1200" step="1" value={dpi} on:change={(event) => { dpi = Math.max(1, Math.min(1200, Math.round(Number(event.currentTarget.value)))); event.currentTarget.value = String(dpi) }} /></label>
       <div class="button-row"><button disabled={busy} on:click={() => run(() => exportImage('png'))}><Download size={14} aria-hidden="true" />Export PNG</button><button disabled={busy} on:click={() => run(() => exportImage('jpg'))}><Download size={14} aria-hidden="true" />Export JPEG</button></div>
+      </div>
     </section>
     </fieldset>
   </aside>
@@ -827,14 +1209,32 @@
     <div class="canvas-wrap" bind:this={canvasWrap} role="application" tabindex="0" aria-label="Collage preview. Select a slot, drag to pan its photo, pinch to zoom, or Command-drag to rotate. Scroll to move the workspace. With no slot selected, pinch to zoom and Space-drag to pan the workspace. In free resize mode, Option-drag to move a slot. Hold Command while moving or resizing to disable snapping. Use arrow keys to select slots." on:keydown={canvasKey} on:wheel|nonpassive={zoomAt} on:pointerdown={workspacePanDown} on:pointermove={workspacePanMove} on:pointerup={workspacePanEnd} on:pointercancel={workspacePanEnd}>
       <div class="canvas-stage">
         {#if layout.slots.length === 0}<div class="empty"><div class="empty-icon"><ImageIcon size={40} aria-hidden="true" /></div><h3>A little space for big ideas.</h3><p>Import photos and generate a layout to get started.</p></div>{/if}
+        <div class="canvas-frame">
         <canvas bind:this={canvas} class:blank={layout.slots.length === 0} aria-label="Collage"
           style:width={`${fitWidth * workspaceZoom}px`} style:height={`${fitHeight * workspaceZoom}px`}
+          on:dragover={photoDragOver} on:dragleave={() => dropTarget = null} on:drop={photoDrop}
           on:pointerdown={pointerDown} on:pointermove={pointerMove} on:pointerup={(event) => { if (drag?.pointerId === event.pointerId) { pendingMove = { x: event.clientX, y: event.clientY, disableSnap: event.metaKey || event.ctrlKey }; finishDrag() } }} on:pointercancel={(event) => { if (drag?.pointerId === event.pointerId) finishDrag(true) }}></canvas>
+        <canvas bind:this={overlay} class="canvas-overlay" aria-hidden="true"></canvas>
+        {#if blockedSlots.size}
+          {#key blockedSlotsVersion}
+            <svg class="blocked-overlay" viewBox="0 0 1 1" preserveAspectRatio="none" aria-hidden="true">
+              {#each layout.slots as item (item.id)}
+                {#if blockedSlots.has(item.id) && item.locked}
+                  <rect x={item.x} y={item.y} width={item.w} height={item.h} fill="none" stroke="#fff" stroke-width="6" vector-effect="non-scaling-stroke" />
+                  <rect x={item.x} y={item.y} width={item.w} height={item.h} fill="none" stroke="#c62020" stroke-width="3" vector-effect="non-scaling-stroke" />
+                {/if}
+              {/each}
+            </svg>
+          {/key}
+        {/if}
+        </div>
       </div>
     </div>
     <div class="workspace-footer">
       <span>{layout.slots.length} SLOTS · {selectedSlot ? 'SLOT SELECTED' : 'CLICK A SLOT TO EDIT'}</span>
       <div class="workspace-zoom">
+        <button aria-label="Undo" title="Undo (⌘Z / Ctrl+Z)" aria-keyshortcuts="Meta+Z Control+Z" disabled={busy || !canUndo} on:click={() => applyHistory('undo')}><Undo2 size={15} aria-hidden="true" /></button>
+        <button aria-label="Redo" title="Redo (⌘⇧Z / Ctrl+Shift+Z or Ctrl+Y)" aria-keyshortcuts="Meta+Shift+Z Control+Shift+Z Control+Y" disabled={busy || !canRedo} on:click={() => applyHistory('redo')}><Redo2 size={15} aria-hidden="true" /></button>
         <button aria-label="Zoom workspace out" on:click={() => setWorkspaceZoom(workspaceZoom / 1.25)}><ZoomOut size={15} aria-hidden="true" /></button>
         <input type="range" min="25" max="400" step="1" value={Math.round(workspaceZoom * 100)} aria-label="Workspace zoom" on:input={(event) => setWorkspaceZoom(Number(event.currentTarget.value) / 100)} />
         <button aria-label="Zoom workspace in" on:click={() => setWorkspaceZoom(workspaceZoom * 1.25)}><ZoomIn size={15} aria-hidden="true" /></button>

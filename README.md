@@ -20,10 +20,27 @@ native dialogs, project file access or export.
 
 ## Create a collage
 
-1. Import photos. If the project has not been saved, choose a project location
+The sidebar groups are collapsible; opening one closes the others. Selecting a
+slot opens its properties, and opening another group deselects the slot.
+
+1. Open **Photos** and import photos. If the project has not been saved, choose a project location
    first. PNG, JPEG, WebP and TIFF images are supported.
 2. Select photos, choose a puzzle size and grid or mixed tiles, and generate
    the layout. Piece counts identify the puzzle product, not the photo count.
+   The photo grid marks photos used in the active layout. Use **Show** to
+   display all photos or only those unused in that layout; filtering does not
+   change the selection. Under **Select**, **All** selects every project photo,
+   including hidden photos, and **Unused** selects those unused in the active
+   layout. Drag a photo onto a slot to replace its contents and
+   reset its crop, or use the slot's photo selector without dragging.
+   **Add to layout** adds selected unused photos and rearranges existing slots;
+   slot contents, crop settings and locked aspect ratios are retained. If the
+   layout has locks, PhotoJig may use the other arrangement to keep slot sizes
+   more balanced. If neither arrangement satisfies the locks, the layout is
+   unchanged.
+   **Remove** removes selected photos unused by any layout from the project
+   after confirmation; managed files remain on disk. Save the project to
+   persist the removal.
 3. Select a slot on the canvas. Drag its photo to pan, pinch to zoom, and
    Command-drag (Ctrl-drag on Windows) to rotate. Drag an edge handle to resize;
    edges snap to the canvas and other slots. Hold Command (Ctrl on Windows)
@@ -49,13 +66,27 @@ native dialogs, project file access or export.
    With no slot selected, pinch to zoom the workspace and hold Space while
    dragging to pan. The bottom slider and Command/Ctrl +, − and 0 control
    workspace zoom and fit.
+   The bottom **Undo** and **Redo** buttons reverse project edits; use
+   Command/Ctrl+Z to undo, Command/Ctrl+Shift+Z to redo, or Ctrl+Y to redo.
+   Text fields keep their normal editing shortcuts. A drag, slider adjustment,
+   or pinch is one undo step. History holds up to 50 steps (fewer for large
+   projects), is session-only and resets when a
+   project is opened or created; changing workspace zoom is not an edit.
+   Undoing an import or removal changes the project, not the managed files on
+   disk. Save the project to persist the restored state. Save As to another
+   folder clears history if it refers to photos not included in the saved
+   project, because those files are not copied.
    Free resize permits gaps and overlaps; use the ordering buttons to arrange
    overlaps. Neighbor resize can adjust slots throughout the layout while
    preserving locked aspect ratios.
-4. Add layouts using the tabs above the canvas, and name or delete the active
-   layout in **Layout settings**. Use the tabs to switch layouts; the arrow,
-   Home and End keys also navigate them. Save the project, then export the
-   active layout as PNG or JPEG.
+4. Add layouts using the tabs above the canvas, and name, duplicate or delete
+   the active layout in **Layout settings**. A duplicate retains its slots,
+   photos and edits independently of the original. Use the tabs to switch layouts; the arrow,
+   Home and End keys also navigate them. Save under **Project**, then open
+   **Export** to export the active layout as PNG or JPEG.
+   Changing canvas proportions requires unlocking all locked slots; if blocked,
+   their borders are highlighted temporarily and a message explains why. Use
+   **Unlock all slots** beside the puzzle size to unlock the active layout.
 
 Border thickness is in millimetres and applies between photos and at the outer
 edge. Empty areas use the border color. Export defaults to 300 DPI; JPEG
@@ -76,9 +107,14 @@ Project and image writes are staged, but a crash between filesystem operations
 can leave an unreferenced file in `Media`. Missing or changed-dimension images
 are reported. Do not edit managed files in place; import a new image instead.
 
-Import progress includes copying and preview generation. Previews are reduced
-in resolution to limit memory use; exports use the original images. Any failed
-previews are reported by name.
+Previews are prepared in the background and cached in `Media/.photojig-previews`
+at up to 512 pixels on their longest edge. Existing projects build this cache
+as they are opened; subsequent opens reuse it. The collage canvas renders at up
+to 2400 pixels on its longest edge. Save As copies available cached
+previews, and missing or changed previews are regenerated. The cache can be
+deleted and rebuilt; exports always use the original images. Any failed
+previews are reported by name. Cached previews from older sizes are not reused
+and can be removed by deleting the cache folder.
 
 Neighbor resizing allows adjacent rows or columns to stagger independently,
 while preserving locked aspect ratios. Gap-free layouts retain coverage;

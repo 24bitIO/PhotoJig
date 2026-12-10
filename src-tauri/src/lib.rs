@@ -75,9 +75,16 @@ async fn image_preview(
     relative: String,
     width: u32,
     height: u32,
+    regenerate: Option<bool>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        project::thumbnail(&PathBuf::from(path), &relative, width, height)
+        project::thumbnail(
+            &PathBuf::from(path),
+            &relative,
+            width,
+            height,
+            regenerate.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Preview task failed: {e}"))?

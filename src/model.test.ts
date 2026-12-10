@@ -1,10 +1,26 @@
 import { test } from 'node:test'
 import { strict as assert } from 'node:assert'
-import { findUnusedAsset, generateGrid, generateMixed, imageGeometry, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
+import { addPhotosToLayout, duplicateLayout, findUnusedAsset, generateGrid, generateMixed, imageGeometry, newLayout, resizeSlot, setSlotAspectRatio, snapPosition, splitSlot, swapSlotImages, type Asset, type Slot } from './model.ts'
 
 const assets: Asset[] = [1, 2, 3, 4, 5].map((n) => ({
   id: String(n), name: String(n), path: `${n}.png`, width: n === 1 ? 300 : 100, height: 100,
 }))
+
+test('duplicating a layout preserves its contents independently with distinct IDs and names', () => {
+  const original = newLayout()
+  original.slots = generateGrid(assets.slice(0, 2), 18, 18)
+  Object.assign(original.slots[0]!, { locked: true, rotation: 30, zoom: 2, panX: 0.3 })
+  const copy = duplicateLayout(original, [original])
+  assert.notEqual(copy.id, original.id)
+  assert.equal(copy.name, 'Layout 1 copy')
+  assert.notEqual(copy.slots[0]!.id, original.slots[0]!.id)
+  assert.notEqual(copy.slots[1]!.id, original.slots[1]!.id)
+  assert.deepEqual({ ...copy, id: original.id, name: original.name, slots: copy.slots.map((item, index) => ({ ...item, id: original.slots[index]!.id })) }, original)
+  copy.slots[0]!.zoom = 3
+  assert.equal(original.slots[0]!.zoom, 2)
+  assert.equal(duplicateLayout(original, [original, copy]).name, 'Layout 1 copy 2')
+  assert.equal(duplicateLayout({ ...original, name: '' }, []).name, 'Untitled layout copy')
+})
 
 test('unused photo navigation skips used photos and wraps in either direction', () => {
   const used = new Set(['1', '3', '5'])
@@ -34,6 +50,52 @@ test('grid generation adapts to the selected photos aspect ratios', () => {
   assert.equal(generateGrid(tall, 18, 18)[0]!.h, 1)
   assert.equal(generateMixed(wide.slice(0, 2), 18, 18)[0]!.w, 1)
   assert.equal(generateMixed(tall.slice(0, 2), 18, 18)[0]!.h, 1)
+})
+
+test('adding photos reflows existing slots while preserving locked ratios and edits', () => {
+  for (const arrangement of ['grid', 'mixed'] as const) {
+    const layout = newLayout()
+    const base = { rotation: 20, zoom: 2, panX: 0.3, panY: -0.2 }
+    layout.slots = [
+      { ...base, id: 'existing', assetId: '1', x: 0, y: 0, w: 0.5, h: 1, locked: true },
+      { ...base, id: 'empty', assetId: null, x: 0.5, y: 0, w: 0.5, h: 1, locked: false },
+    ]
+    const before = structuredClone(layout)
+    const result = addPhotosToLayout(layout, assets, [assets[0]!, assets[1]!, assets[2]!], arrangement)
+    assert.ok(Array.isArray(result), typeof result === 'string' ? result : undefined)
+    assert.deepEqual(layout, before)
+    assert.equal(result.length, 4)
+    assert.equal(result[0]!.id, 'existing')
+    assert.equal(result[1]!.assetId, null)
+    assert.deepEqual([result[0]!.rotation, result[0]!.zoom, result[0]!.panX, result[0]!.panY], [20, 2, 0.3, -0.2])
+    assert.ok(Math.abs(result[0]!.w / result[0]!.h - 0.5) < 1e-6)
+    assert.deepEqual(result.slice(2).map((item) => item.assetId), ['2', '3'])
+    assert.ok(Math.abs(result.reduce((sum, item) => sum + item.w * item.h, 0) - 1) < 1e-6)
+    const areas = result.map((item) => item.w * item.h)
+    assert.ok(Math.max(...areas) / Math.min(...areas) <= 4)
+  }
+})
+
+test('adding photos leaves the original layout unchanged when locked ratios cannot be tiled', () => {
+  const layout = newLayout()
+  const base = { assetId: null, x: 0, y: 0, rotation: 0, zoom: 1, panX: 0, panY: 0, locked: true }
+  layout.slots = [
+    { ...base, id: 'a', w: 0.8, h: 0.9 },
+    { ...base, id: 'b', w: 0.05, h: 0.4 },
+    { ...base, id: 'c', w: 0.2, h: 0.1 },
+  ]
+  const before = structuredClone(layout)
+  const result = addPhotosToLayout(layout, assets, [assets[0]!], 'grid')
+  assert.equal(typeof result, 'string')
+  assert.deepEqual(layout, before)
+})
+
+test('adding only already used photos leaves the layout unchanged', () => {
+  const layout = newLayout()
+  layout.slots = generateGrid([assets[0]!], layout.widthCm, layout.heightCm)
+  const before = structuredClone(layout)
+  assert.equal(addPhotosToLayout(layout, assets, [assets[0]!], 'grid'), 'Select photos not already used in this layout.')
+  assert.deepEqual(layout, before)
 })
 
 test('rotated photo cover accounts for every slot corner', () => {

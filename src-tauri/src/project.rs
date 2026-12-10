@@ -7,6 +7,8 @@ use std::io::{BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 const MAX_PROJECT_BYTES: u64 = 16 * 1024 * 1024;
+const PREVIEW_SIZE: u32 = 512;
+const PREVIEW_DIR: &str = ".photojig-previews";
 
 fn project_dir(path: &Path) -> Result<&Path, String> {
     if !path.is_absolute() {
@@ -46,6 +48,50 @@ pub fn managed_path(project_path: &Path, relative: &str) -> Result<PathBuf, Stri
         return Err(format!("Media is not a regular file: {relative}"));
     }
     Ok(path)
+}
+
+fn preview_dir(project_path: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let dir = project_dir(project_path)?.join("Media").join(PREVIEW_DIR);
+    if create {
+        match fs::create_dir(&dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(format!("Cannot create preview folder: {e}")),
+        }
+    }
+    match fs::symlink_metadata(&dir) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => Ok(Some(dir)),
+        Ok(_) => Err("Preview folder must be a real directory, not a file or symlink".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && !create => Ok(None),
+        Err(e) => Err(format!("Cannot inspect preview folder: {e}")),
+    }
+}
+
+fn preview_name(relative: &str, source: &Path, width: u32, height: u32) -> Result<String, String> {
+    let metadata = fs::metadata(source).map_err(|e| format!("Cannot inspect image: {e}"))?;
+    let modified = metadata
+        .modified()
+        .map_err(|e| format!("Cannot inspect image modification time: {e}"))?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| format!("Invalid image modification time: {e}"))?;
+    let key = format!(
+        "v2\0{relative}\0{}\0{}\0{}\0{width}\0{height}",
+        metadata.len(),
+        modified.as_secs(),
+        modified.subsec_nanos()
+    );
+    Ok(format!("{:x}.png", Sha256::digest(key.as_bytes())))
+}
+
+fn read_preview(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => fs::read(path)
+            .map(Some)
+            .map_err(|e| format!("Cannot read preview {}: {e}", path.display())),
+        Ok(_) => Err(format!("Preview is not a regular file: {}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("Cannot inspect preview {}: {e}", path.display())),
+    }
 }
 
 pub fn read(path: &Path) -> Result<Project, String> {
@@ -244,6 +290,7 @@ pub fn save_as(old: &Path, new: &Path, project: &Project) -> Result<(), String> 
     let root = media_dir(new)?;
     let mut created = Vec::new();
     let result = (|| {
+        let old_previews = preview_dir(old, false)?;
         for asset in &project.assets {
             let source = managed_path(old, &asset.path)?;
             let destination = root.join(
@@ -253,7 +300,28 @@ pub fn save_as(old: &Path, new: &Path, project: &Project) -> Result<(), String> 
             );
             let hash = hash_file(&source)?;
             if copy_new(&source, &destination, &hash)? {
-                created.push(destination);
+                created.push(destination.clone());
+            }
+            if let Some(old_previews) = &old_previews {
+                let old_preview = old_previews.join(preview_name(
+                    &asset.path,
+                    &source,
+                    asset.width,
+                    asset.height,
+                )?);
+                if read_preview(&old_preview)?.is_some() {
+                    let new_previews = preview_dir(new, true)?.ok_or("Missing preview folder")?;
+                    let new_preview = new_previews.join(preview_name(
+                        &asset.path,
+                        &destination,
+                        asset.width,
+                        asset.height,
+                    )?);
+                    let preview_hash = hash_file(&old_preview)?;
+                    if copy_new(&old_preview, &new_preview, &preview_hash)? {
+                        created.push(new_preview);
+                    }
+                }
             }
         }
         write(new, project)
@@ -266,18 +334,50 @@ pub fn thumbnail(
     relative: &str,
     width: u32,
     height: u32,
+    regenerate: bool,
 ) -> Result<String, String> {
-    let image = decode(&managed_path(project_path, relative)?)?;
+    let source = managed_path(project_path, relative)?;
+    let name = preview_name(relative, &source, width, height)?;
+    let dir = preview_dir(project_path, true)?.ok_or("Missing preview folder")?;
+    let path = dir.join(&name);
+    let existing = read_preview(&path)?;
+    if !regenerate {
+        if let Some(bytes) = existing {
+            return Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)));
+        }
+    }
+    let image = decode(&source)?;
     if image.width() != width || image.height() != height {
         return Err(format!("Image dimensions have changed: {relative}"));
     }
-    let image = image.thumbnail(512, 512);
+    if preview_name(relative, &source, width, height)? != name {
+        return Err(format!("Image changed while preparing preview: {relative}"));
+    }
+    let image = image.thumbnail(PREVIEW_SIZE, PREVIEW_SIZE);
     let mut bytes = Cursor::new(Vec::new());
     image
         .write_to(&mut bytes, ImageFormat::Png)
         .map_err(|e| format!("Cannot create preview: {e}"))?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(bytes.into_inner())
-    ))
+    let bytes = bytes.into_inner();
+    let mut staged =
+        tempfile::NamedTempFile::new_in(&dir).map_err(|e| format!("Cannot stage preview: {e}"))?;
+    staged
+        .write_all(&bytes)
+        .and_then(|_| staged.as_file().sync_all())
+        .map_err(|e| format!("Cannot write preview: {e}"))?;
+    if regenerate {
+        staged
+            .persist(&path)
+            .map_err(|e| format!("Cannot replace preview: {}", e.error))?;
+    } else {
+        match staged.persist_noclobber(&path) {
+            Ok(_) => {}
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => {
+                let cached = read_preview(&path)?.ok_or("Preview disappeared while saving")?;
+                return Ok(format!("data:image/png;base64,{}", STANDARD.encode(cached)));
+            }
+            Err(e) => return Err(format!("Cannot publish preview: {}", e.error)),
+        }
+    }
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
 }

@@ -53,6 +53,17 @@ export function newLayout(): Layout {
   }
 }
 
+export function duplicateLayout(layout: Layout, layouts: readonly Layout[]): Layout {
+  const base = `${layout.name || 'Untitled layout'} copy`
+  const names = new Set(layouts.map((item) => item.name))
+  let name = base
+  for (let suffix = 2; names.has(name); suffix++) name = `${base} ${suffix}`
+  return {
+    ...layout, id: crypto.randomUUID(), name,
+    slots: layout.slots.map((item) => ({ ...item, id: crypto.randomUUID() })),
+  }
+}
+
 export function newProject(): Project {
   return { version: 1, assets: [], layouts: [newLayout()] }
 }
@@ -137,6 +148,46 @@ export function generateMixed(assets: Asset[], width: number, height: number): S
   }
   split(assets, 0, 0, 1, 1)
   return result
+}
+
+export function addPhotosToLayout(layout: Layout, assets: Asset[], added: Asset[], arrangement: 'grid' | 'mixed'): Slot[] | string {
+  const used = new Set(layout.slots.flatMap((item) => item.assetId ? [item.assetId] : []))
+  const additions = added.filter((item) => !used.has(item.id))
+  if (!additions.length) return 'Select photos not already used in this layout.'
+  const existing = layout.slots.map((item) => ({ ...item }))
+  const slots = [...existing, ...additions.map((item) => slot(item, 0, 0, 1, 1))]
+  const assetsById = new Map(assets.map((item) => [item.id, item]))
+  const input = slots.map((item) => {
+    const photo = item.assetId ? assetsById.get(item.assetId) : undefined
+    return {
+      id: item.id, name: '', path: '',
+      width: item.locked || !photo ? item.w * layout.widthCm : photo.width,
+      height: item.locked || !photo ? item.h * layout.heightCm : photo.height,
+    }
+  })
+  const ratios = new Map(existing.filter((item) => item.locked).map((item) => [item.id, item.w / item.h]))
+  const generators = arrangement === 'grid' ? [generateGrid, generateMixed] : [generateMixed, generateGrid]
+  let best: Slot[] | undefined
+  let bestSpread = Infinity
+  for (const generate of generators) {
+    const geometry = generate(input, layout.widthCm, layout.heightCm)
+    const candidate = slots.map((item, index) => {
+      const { x, y, w, h } = geometry[index]!
+      return { ...item, x, y, w, h }
+    })
+    const locked = candidate.find((item) => item.locked)
+    if (!locked) return candidate
+    const error = resizeTiling(locked, candidate, { ratio: ratios.get(locked.id)! }, ratios)
+    if (error) {
+      if (error !== NO_TILING_FIT) return error
+      continue
+    }
+    const areas = candidate.map((item) => item.w * item.h)
+    const spread = Math.max(...areas) / Math.min(...areas)
+    if (spread < bestSpread) { best = candidate; bestSpread = spread }
+  }
+  if (best) return best
+  return 'Could not add photos while preserving the locked aspect ratios. Unlock slots and try again.'
 }
 
 export function imageGeometry(slot: Slot, asset: Asset, width: number, height: number) {

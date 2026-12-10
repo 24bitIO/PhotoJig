@@ -2,7 +2,7 @@ use crate::{
     model::{Layout, Project, Slot},
     project, render,
 };
-use image::{Rgb, RgbImage};
+use image::{GenericImageView, Rgb, RgbImage};
 use std::fs;
 use std::path::Path;
 
@@ -131,7 +131,7 @@ fn preview_returns_a_decodable_png_for_imported_media() {
     project::write(&path, &project()).unwrap();
     let imported = project::import(&path, project(), vec![image.to_string_lossy().into()]).unwrap();
     let asset = &imported.assets[0];
-    let preview = project::thumbnail(&path, &asset.path, asset.width, asset.height).unwrap();
+    let preview = project::thumbnail(&path, &asset.path, asset.width, asset.height, false).unwrap();
     let bytes = STANDARD
         .decode(preview.strip_prefix("data:image/png;base64,").unwrap())
         .unwrap();
@@ -143,6 +143,114 @@ fn preview_returns_a_decodable_png_for_imported_media() {
             .0,
         [20, 40, 60]
     );
+}
+
+#[test]
+fn previews_are_cached_reused_and_regenerated_when_media_changes() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    let dir = tempfile::tempdir().unwrap();
+    let image = dir.path().join("large.png");
+    RgbImage::from_pixel(2400, 1200, Rgb([20, 40, 60]))
+        .save(&image)
+        .unwrap();
+    let path = dir.path().join("project.photojig");
+    project::write(&path, &project()).unwrap();
+    let imported = project::import(&path, project(), vec![image.to_string_lossy().into()]).unwrap();
+    let asset = &imported.assets[0];
+    let managed = project::managed_path(&path, &asset.path).unwrap();
+    let metadata = fs::metadata(&managed).unwrap();
+    let modified = metadata
+        .modified()
+        .unwrap()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let old_key = format!(
+        "v1\0{}\0{}\0{}\0{}\0{}\0{}",
+        asset.path,
+        metadata.len(),
+        modified.as_secs(),
+        modified.subsec_nanos(),
+        asset.width,
+        asset.height
+    );
+    let cache_dir = dir.path().join("Media/.photojig-previews");
+    fs::create_dir(&cache_dir).unwrap();
+    let old_cache = cache_dir.join(format!("{:x}.png", Sha256::digest(old_key.as_bytes())));
+    fs::write(&old_cache, b"old larger preview").unwrap();
+    let first = project::thumbnail(&path, &asset.path, asset.width, asset.height, false).unwrap();
+    let bytes = STANDARD
+        .decode(first.strip_prefix("data:image/png;base64,").unwrap())
+        .unwrap();
+    assert_eq!(
+        image::load_from_memory(&bytes).unwrap().dimensions(),
+        (512, 256)
+    );
+    let cache = fs::read_dir(&cache_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path != &old_cache)
+        .unwrap();
+    assert_eq!(fs::read(&cache).unwrap(), bytes);
+    assert_eq!(fs::read(&old_cache).unwrap(), b"old larger preview");
+
+    fs::write(&cache, b"cached data").unwrap();
+    let reused = project::thumbnail(&path, &asset.path, asset.width, asset.height, false).unwrap();
+    assert_eq!(
+        STANDARD
+            .decode(reused.strip_prefix("data:image/png;base64,").unwrap())
+            .unwrap(),
+        b"cached data"
+    );
+    project::thumbnail(&path, &asset.path, asset.width, asset.height, true).unwrap();
+    assert!(image::open(&cache).is_ok());
+
+    RgbImage::from_pixel(16, 8, Rgb([1, 2, 3]))
+        .save(&managed)
+        .unwrap();
+    assert!(
+        project::thumbnail(&path, &asset.path, asset.width, asset.height, false)
+            .unwrap_err()
+            .contains("dimensions have changed")
+    );
+}
+
+#[test]
+fn save_as_copies_cached_previews_for_the_new_media_files() {
+    let source = tempfile::tempdir().unwrap();
+    let destination = tempfile::tempdir().unwrap();
+    let image = source.path().join("photo.png");
+    photo(&image, [20, 40, 60]);
+    let old = source.path().join("original.photojig");
+    let new = destination.path().join("copy.photojig");
+    project::write(&old, &project()).unwrap();
+    let imported = project::import(&old, project(), vec![image.to_string_lossy().into()]).unwrap();
+    let asset = &imported.assets[0];
+    let preview = project::thumbnail(&old, &asset.path, asset.width, asset.height, false).unwrap();
+    project::save_as(&old, &new, &imported).unwrap();
+    let cache_dir = destination.path().join("Media/.photojig-previews");
+    assert_eq!(fs::read_dir(cache_dir).unwrap().count(), 1);
+    assert_eq!(
+        project::thumbnail(&new, &asset.path, asset.width, asset.height, false).unwrap(),
+        preview
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn preview_cache_rejects_symlinked_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let external = tempfile::tempdir().unwrap();
+    let image = dir.path().join("photo.png");
+    photo(&image, [20, 40, 60]);
+    let path = dir.path().join("project.photojig");
+    project::write(&path, &project()).unwrap();
+    let imported = project::import(&path, project(), vec![image.to_string_lossy().into()]).unwrap();
+    std::os::unix::fs::symlink(external.path(), dir.path().join("Media/.photojig-previews"))
+        .unwrap();
+    let asset = &imported.assets[0];
+    assert!(project::thumbnail(&path, &asset.path, asset.width, asset.height, false).is_err());
+    assert_eq!(fs::read_dir(external.path()).unwrap().count(), 0);
 }
 
 #[test]

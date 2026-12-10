@@ -1,0 +1,50 @@
+import { test } from 'node:test'
+import { strict as assert } from 'node:assert'
+import { History } from './history.ts'
+
+test('undo and redo track changes and discard the redo branch after a new edit', () => {
+  const history = new History('a')
+  history.observe('b')
+  history.observe('c')
+  assert.equal(history.undo('c'), 'b')
+  assert.equal(history.undo('b'), 'a')
+  assert.equal(history.redo('a'), 'b')
+  history.observe('d')
+  assert.equal(history.canRedo, false)
+  assert.equal(history.undo('d'), 'b')
+})
+
+test('continuous changes form one edit and cancellation preserves redo', () => {
+  const history = new History('a')
+  history.observe('b')
+  assert.equal(history.undo('b'), 'a')
+  history.begin('a')
+  history.observe('c')
+  history.end('a')
+  assert.equal(history.canRedo, true)
+  assert.equal(history.redo('a'), 'b')
+  history.begin('b')
+  history.observe('c')
+  history.observe('d')
+  history.end('e')
+  assert.equal(history.undo('e'), 'b')
+  assert.equal(history.redo('b'), 'e')
+})
+
+test('reset and history limits discard older entries', () => {
+  const history = new History('a', 2, 100)
+  history.observe('b')
+  history.observe('c')
+  history.observe('d')
+  assert.equal(history.undo('d'), 'c')
+  assert.equal(history.undo('c'), 'b')
+  assert.equal(history.undo('b'), undefined)
+  history.reset('new project')
+  assert.equal(history.canUndo, false)
+  assert.equal(history.canRedo, false)
+  const limited = new History('aaa', 50, 8)
+  limited.observe('bbb')
+  limited.observe('ccc')
+  assert.equal(limited.undo('ccc'), 'bbb')
+  assert.equal(limited.undo('bbb'), undefined)
+})
